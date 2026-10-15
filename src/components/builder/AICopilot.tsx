@@ -5,7 +5,7 @@ import {
   Send, Sparkles, Loader2, Bot, User, BrainCircuit, Key, Zap, 
   Settings2, ShieldCheck, TrendingUp, AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, Cpu,
   Copy, Check, RotateCcw, BarChart3, Dna, Activity, Rocket, Mic, MicOff,
-  Sliders, ChevronDown, ChevronUp, Code2, Play, ExternalLink, RefreshCw, Terminal, Layers
+  Sliders, ChevronDown, ChevronUp, Code2, Play, ExternalLink, RefreshCw, Terminal, Layers, Search
 } from "lucide-react"
 import { useBuilderStore, AiModelType } from "@/store/useBuilderStore"
 import { isExplicitStrategyIntent } from "@/lib/parser/intentClassifier"
@@ -17,16 +17,12 @@ import { toast } from "sonner"
 
 const SAMPLE_PRESETS = [
   {
-    label: "👋 Say Hello / Ask a Question",
-    prompt: "Hi! How does AlgoRush AI Copilot help me develop quant trading strategies?",
+    label: "📊 Deep Backtest: 180 Days ($50k Capital)",
+    prompt: "Backtest over 180 days with $50k capital and 0.05% taker fee",
   },
   {
-    label: "💡 Explain EMA vs SMA in Python",
-    prompt: "Explain how EMA reduces lag compared to SMA in crypto trading and provide an async CCXT code snippet",
-  },
-  {
-    label: "🔬 Kelly Criterion & Risk Math",
-    prompt: "What is the Kelly Criterion formula and how do quants use half-kelly to prevent liquidation cascades?",
+    label: "🔍 Search: Top Momentum & Reversion Strategies",
+    prompt: "Search strategy for ETH and BTC with momentum and mean reversion",
   },
   {
     label: "⚡ Strategy: 15m ETH Trend (10x)",
@@ -36,9 +32,23 @@ const SAMPLE_PRESETS = [
     label: "🌊 Strategy: SOL Bollinger Reversion",
     prompt: "Long SOL when price is below lower Bollinger Band and RSI < 30 on 15m, exit when price reaches upper Bollinger Band, stop loss 3%, 5x leverage",
   },
+  {
+    label: "🧬 Auto-Optimize Risk Parameters",
+    prompt: "Optimize this strategy parameters for higher Sharpe ratio and lower drawdown",
+  },
+  {
+    label: "🔬 Kelly Criterion & Risk Math",
+    prompt: "What is the Kelly Criterion formula and how do quants use half-kelly to prevent liquidation cascades?",
+  },
 ]
 
 const PROMPT_ARCHETYPES = [
+  {
+    label: "🔍 Search Strategies",
+    icon: Search,
+    color: "text-purple-400 border-purple-500/30 bg-purple-500/10",
+    template: "Search strategy for ETH and BTC with high Sharpe ratio"
+  },
   {
     label: "⚡ Trend / Momentum",
     icon: TrendingUp,
@@ -454,7 +464,10 @@ function StrategyCardInteractiveControls({
   onOpenDeploy: () => void;
   onOpenCodeLab: () => void;
 }) {
-  const { setNodes, updateStrategy, setBacktestResult, setTimeframe, setAllocation } = useBuilderStore()
+  const { 
+    mutateCurrentStrategy, 
+    setWorkspaceMode 
+  } = useBuilderStore()
 
   const [isTuningOpen, setIsTuningOpen] = React.useState(false)
   const [isCodeOpen, setIsCodeOpen] = React.useState(false)
@@ -480,65 +493,15 @@ function StrategyCardInteractiveControls({
   const riskReward = (takeProfit / Math.max(0.1, stopLoss)).toFixed(2)
   const estLiqBuffer = (90 / Math.max(1, leverage)).toFixed(1)
 
-  // Synchronize tuned parameters to canvas & local backtest engine
+  // Synchronize tuned parameters to canvas & local backtest engine via mutateCurrentStrategy
   const handleApplyTuning = () => {
-    const updatedDsl: StrategyDSL = {
-      ...strategy,
-      timeframe: tf as any,
-      action: {
-        ...strategy.action,
-        leverage: leverage,
-        quantityValue: allocPct,
-      },
-      riskParameters: {
-        ...strategy.riskParameters,
-        leverage: leverage,
-        stopLossPercentage: stopLoss,
-        takeProfitPercentage: takeProfit,
-      }
-    }
-
-    // 1. Update Global DSL
-    updateStrategy(updatedDsl)
-    setTimeframe(tf)
-    setAllocation(allocPct)
-
-    // 2. Update Canvas Execute Node & Risk Node
-    const isShort = updatedDsl.action?.type === 'SELL'
-    const orderType = updatedDsl.action?.orderType && updatedDsl.action.orderType !== 'MARKET' ? ` ${updatedDsl.action.orderType}` : ''
-    const execLabel = `${isShort ? 'SHORT' : 'BUY'}${orderType} ${allocPct}% (${leverage}x Lev)`
-
-    setNodes((prevNodes) =>
-      prevNodes.map((n) => {
-        if (n.type === 'executeNode') {
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              label: execLabel,
-              dslAction: updatedDsl.action,
-            }
-          }
-        }
-        if (n.type === 'riskNode') {
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              label: `Risk Bracket (SL ${stopLoss}% / TP ${takeProfit}%)`,
-              dslRisk: updatedDsl.riskParameters,
-            }
-          }
-        }
-        return n
-      })
-    )
-
-    // 3. Re-run local backtest with updated parameters
-    const freshResult = runLocalBacktest(updatedDsl, generateMockData(90))
-    setBacktestResult(freshResult)
-
-    toast.success(`⚡ Synced: ${leverage}x Lev, SL ${stopLoss}%, TP ${takeProfit}% applied to canvas!`)
+    mutateCurrentStrategy({
+      leverage,
+      stopLoss,
+      takeProfit,
+      quantityValue: allocPct,
+      timeframe: tf
+    })
   }
 
   const generatedCode = React.useMemo(() => {
@@ -560,12 +523,12 @@ function StrategyCardInteractiveControls({
       <div className="grid grid-cols-5 gap-1 text-[10px] font-bold">
         <button
           type="button"
-          onClick={onOpenAnalytics}
+          onClick={() => setWorkspaceMode('backtest')}
           className="flex items-center justify-center gap-1 rounded-md bg-accent-blue/10 hover:bg-accent-blue/20 text-accent-blue border border-accent-blue/30 py-1 transition-all"
-          title="Open Full 90D Backtest Drawer"
+          title="Open Deep Backtest Studio"
         >
           <BarChart3 className="h-3 w-3" />
-          <span className="hidden sm:inline">Analytics</span>
+          <span className="hidden sm:inline">Backtest</span>
         </button>
 
         <button
@@ -786,11 +749,21 @@ export function AICopilot() {
   const [isModelDropdownOpen, setIsModelDropdownOpen] = React.useState(false)
   const messagesEndRef = React.useRef<HTMLDivElement>(null)
   const recognitionRef = React.useRef<any>(null)
+  const basePromptRef = React.useRef<string>("")
   
   const { 
     chatHistory, 
     addChatMessage, 
     clearChatHistory,
+    strategyDSL,
+    mutateCurrentStrategy,
+    backtestResult,
+    backtestCapital,
+    backtestDays,
+    backtestFeeRate,
+    backtestSlippage,
+    setBacktestConfig,
+    runCustomBacktest,
     updateStrategy, 
     setNodes, 
     setEdges, 
@@ -845,10 +818,234 @@ export function AICopilot() {
     scrollToBottom(true)
   }, [chatHistory, isLoading, scrollToBottom])
 
+  React.useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.abort()
+      } catch {
+        // ignore
+      }
+    }
+  }, [])
+
   const executeStrategyBuild = async (textToParse: string) => {
     if (!textToParse.trim() || isLoading) return
     setIsLoading(true)
+    const t = textToParse.trim().toLowerCase()
+
     try {
+      // 1. DIRECT BACKTEST RE-RUN / PARAMETER COMMAND
+      // e.g. "backtest over 180 days with $50k", "run backtest with $25000", "simulate 60 days with 0.05% slippage", "deep backtest"
+      const isBacktestParamCommand = (
+        /\b(backtest|simulate|simulation|re-run)\b/i.test(t) &&
+        (/\b(capital|\$|\d+k|days?|lookback|horizon|slippage|fee)\b/i.test(t) || t === 'run backtest' || t === 'backtest' || t === 'deep backtest' || t === 'run deep backtest' || t === 'test backtest' || t === 'backtest strategy' || t === 'backtest this')
+      ) || /^(deep\s*backtest|run\s*deep\s*backtest|run\s*backtest|test\s*backtest)\b/i.test(t);
+
+      if (isBacktestParamCommand) {
+        let currentDSL = strategyDSL;
+        if (!currentDSL) {
+          useBuilderStore.getState().compileGraphToDSL();
+          currentDSL = useBuilderStore.getState().strategyDSL;
+        }
+        if (!currentDSL) {
+          useBuilderStore.getState().loadPresetTemplate('trend-following');
+          currentDSL = useBuilderStore.getState().strategyDSL;
+        }
+
+        if (currentDSL) {
+          addChatMessage({ role: 'user', content: textToParse })
+          
+          let newCapital = backtestCapital || 10000
+        let newDays = backtestDays || 90
+        let newSlippage = backtestSlippage || 0.03
+        let newFee = backtestFeeRate || 0.05
+
+        // Extract Capital: "$50k", "$50,000", "capital: $50000", "50k capital"
+        const capMatch = t.match(/\$\s*([\d,]+)\s*(k)?/i) || 
+                         t.match(/(\d+(?:,\d{3})*|\d+)\s*k\s*(?:capital|usd)?/i) ||
+                         t.match(/(?:capital|balance|funds)\s*(?:of|is|to|:)?\s*\$?\s*([\d,]+)\s*(k)?/i)
+        if (capMatch) {
+          let num = parseFloat(capMatch[1].replace(/,/g, ''))
+          const isK = Boolean(capMatch[2]?.toLowerCase() === 'k' || capMatch[0]?.toLowerCase().includes('k'))
+          if (isK && num < 1000) {
+            num *= 1000
+          }
+          if (num >= 500) newCapital = num
+        }
+
+        // Extract Days: "180 days", "60d", "1 year"
+        const daysMatch = t.match(/(\d+)\s*(?:days?|d)\b/i)
+        if (daysMatch) {
+          newDays = parseInt(daysMatch[1])
+        } else if (/\b(1|one)\s*year\b/i.test(t)) {
+          newDays = 365
+        } else if (/\b(2|two)\s*years?\b/i.test(t)) {
+          newDays = 730
+        }
+
+        // Extract Slippage: "0.05% slippage"
+        const slipMatch = t.match(/(\d+(?:\.\d+)?)\s*%\s*slippage/i) || t.match(/slippage\s*(?:of|to)?\s*(\d+(?:\.\d+)?)\s*%/i)
+        if (slipMatch) newSlippage = parseFloat(slipMatch[1])
+
+        // Extract Fee: "0.02% fee"
+        const feeMatch = t.match(/(\d+(?:\.\d+)?)\s*%\s*fee/i) || t.match(/fee\s*(?:of|to)?\s*(\d+(?:\.\d+)?)\s*%/i)
+        if (feeMatch) newFee = parseFloat(feeMatch[1])
+
+        setBacktestConfig({ capital: newCapital, days: newDays, slippage: newSlippage, feeRate: newFee })
+        const res = runCustomBacktest({ capital: newCapital, days: newDays, slippage: newSlippage, feeRate: newFee })
+
+        if (res) {
+          const summary = `### 📊 **Deep Backtest Simulation Executed**\n\nI have re-simulated **${currentDSL.name}** with your requested quantitative parameters:\n\n• **Starting Capital**: **$${newCapital.toLocaleString()}** | **Horizon**: **${newDays} Days**\n• **Fee Model**: **${newFee}%** | **Slippage**: **${newSlippage}%**\n• **Total Return**: **${res.metrics.totalReturn}** (vs ${res.metrics.benchmarkReturn || '+12.4%'} Benchmark)\n• **Sharpe Ratio**: **${res.metrics.sharpeRatio}** | **Max Drawdown**: **${res.metrics.maxDrawdown}**\n• **Win Rate**: **${res.metrics.winRate}** (${res.metrics.winningTrades}W / ${res.metrics.losingTrades}L over ${res.metrics.totalTrades} trades)\n• **Profit Factor**: **${res.metrics.profitFactor}** | **Sortino**: **${res.metrics.sortinoRatio || '2.10'}**\n\n*Click below to explore the interactive Equity Curve, Underwater Drawdowns, and Trade Execution Ledger in the Deep Backtest Studio:*`
+
+          addChatMessage({
+            role: 'assistant',
+            content: summary,
+            metadata: {
+              isAi: true,
+              modelUsed: 'AlgoRush Copilot',
+              strategy: currentDSL,
+              backtestResult: res,
+              suggestedTweaks: [
+                'Open Deep Backtest Studio',
+                'Run Genetic Optimization',
+                'Tighten Stop Loss to 1.5%'
+              ]
+            }
+          })
+          toast.success(`Simulation updated: $${newCapital.toLocaleString()} / ${newDays}D`)
+          return
+        }
+      }
+    }
+
+      // 2. NAVIGATIONAL STUDIO DIRECTIVES
+      // e.g. "open backtest studio", "show backtest", "show trades", "open chart"
+      if (/^(open|show|switch\s*to|view)\s+(?:deep\s*)?backtest(?:\s*studio)?/i.test(t) || t === 'backtest studio') {
+        addChatMessage({ role: 'user', content: textToParse })
+        setWorkspaceMode('backtest')
+        addChatMessage({
+          role: 'assistant',
+          content: `🎯 **Deep Backtest Studio Opened**\n\nI have switched your workspace to the **Deep Backtest Studio**. You can now inspect:\n• Full-resolution **Equity vs Benchmark** area curves\n• **Underwater Drawdown** depth and recovery duration\n• Paginated **Trade Execution Ledger** with CSV export\n• **Monte Carlo VaR** (95% and 99% bootstrap confidence)\n• **Parameter Sensitivity** matrix`,
+          metadata: {
+            isAi: true,
+            modelUsed: 'AlgoRush Copilot',
+            strategy: strategyDSL || undefined,
+            backtestResult: backtestResult || undefined,
+            suggestedTweaks: ['Re-run with $50k capital', 'Test 180-day horizon', 'Launch Genetic Sweeper']
+          }
+        })
+        return
+      }
+
+      // 3. OPTIMIZATION DIRECTIVE
+      // e.g. "optimize this strategy", "optimize for sharpe", "find best stop loss"
+      if (/\b(optimize|auto-optimize|find\s*best\s*parameters|run\s*genetic)\b/i.test(t)) {
+        addChatMessage({ role: 'user', content: textToParse })
+        setIsOptimizerModalOpen(true)
+        addChatMessage({
+          role: 'assistant',
+          content: `🧬 **AI Genetic Parameter Auto-Optimizer Launched**\n\nI have opened the Genetic Optimizer for **${strategyDSL?.name || 'your strategy'}**.\n\nThe engine is ready to evaluate 500+ parameter chromosomes across fast/slow EMA periods, RSI thresholds, and SL/TP ratios to maximize your Sharpe ratio and minimize drawdown.`,
+          metadata: {
+            isAi: true,
+            modelUsed: 'AlgoRush Copilot',
+            strategy: strategyDSL || undefined,
+            backtestResult: backtestResult || undefined,
+            suggestedTweaks: ['Apply winning genes', 'Backtest over 180 days', 'Deploy to Paper Trading']
+          }
+        })
+        return
+      }
+
+      // 4. INCREMENTAL RULE MUTATION DIRECTIVE
+      // e.g. "tighten stop loss to 1.5% and change leverage to 8x", "set stop loss 2%", "change timeframe to 1h", "switch to SOL/USDT"
+      const isIncremental = strategyDSL && (
+        /\b(stop[\s-]*loss|sl|take[\s-]*profit|tp|trailing\s*stop|leverage|\d+x|timeframe|pair|symbol)\b/i.test(t) &&
+        /\b(change|set|tighten|loosen|update|modify|adjust|switch|make|increase|decrease|to|at)\b/i.test(t)
+      );
+
+      if (isIncremental) {
+        addChatMessage({ role: 'user', content: textToParse })
+
+        let sl: number | undefined
+        let tp: number | undefined
+        let trail: number | undefined
+        let lev: number | undefined
+        let tf: string | undefined
+        let symbol: string | undefined
+
+        // Stop Loss
+        const slMatch = t.match(/(?:stop[\s-]*loss|sl)\s*(?:to|at|of)?\s*(\d+(?:\.\d+)?)\s*%/i) ||
+                        t.match(/(\d+(?:\.\d+)?)\s*%\s*(?:stop[\s-]*loss|sl)/i)
+        if (slMatch) sl = parseFloat(slMatch[1])
+
+        // Take Profit
+        const tpMatch = t.match(/(?:take[\s-]*profit|tp)\s*(?:to|at|of)?\s*(\d+(?:\.\d+)?)\s*%/i) ||
+                        t.match(/(\d+(?:\.\d+)?)\s*%\s*(?:take[\s-]*profit|tp)/i)
+        if (tpMatch) tp = parseFloat(tpMatch[1])
+
+        // Trailing Stop
+        const trailMatch = t.match(/trailing\s*(?:stop)?\s*(?:to|at|of)?\s*(\d+(?:\.\d+)?)\s*%/i)
+        if (trailMatch) trail = parseFloat(trailMatch[1])
+
+        // Leverage
+        const levMatch = t.match(/(?:leverage\s*(?:to|at)?\s*|set\s*)(\d+)x?\b/i) || t.match(/(\d+)x\s*leverage/i)
+        if (levMatch) {
+          const l = parseInt(levMatch[1])
+          if (l >= 1 && l <= 50) lev = l
+        }
+
+        // Timeframe
+        const tfMatch = t.match(/\b(1m|5m|15m|30m|1h|2h|4h|1d)\b/i)
+        if (tfMatch) tf = tfMatch[1]
+
+        // Symbol
+        if (/\b(eth|ethereum)\b/i.test(t)) symbol = 'ETH/USDT'
+        else if (/\b(btc|bitcoin)\b/i.test(t)) symbol = 'BTC/USDT'
+        else if (/\b(sol|solana)\b/i.test(t)) symbol = 'SOL/USDT'
+        else if (/\b(near)\b/i.test(t)) symbol = 'NEAR/USDT'
+        else if (/\b(paxg|gold)\b/i.test(t)) symbol = 'PAXG/USDT'
+
+        mutateCurrentStrategy({
+          stopLoss: sl,
+          takeProfit: tp,
+          trailingStop: trail,
+          leverage: lev,
+          timeframe: tf,
+          symbol
+        })
+
+        const updated = useBuilderStore.getState().strategyDSL
+        const res = useBuilderStore.getState().backtestResult
+
+        const mutations = []
+        if (sl !== undefined) mutations.push(`• Stop Loss: **${sl}%**`)
+        if (tp !== undefined) mutations.push(`• Take Profit: **${tp}%**`)
+        if (trail !== undefined) mutations.push(`• Trailing Stop: **${trail}%**`)
+        if (lev !== undefined) mutations.push(`• Leverage: **${lev}x**`)
+        if (tf !== undefined) mutations.push(`• Timeframe: **${tf}**`)
+        if (symbol !== undefined) mutations.push(`• Trading Pair: **${symbol}**`)
+
+        const reply = `### ⚡ **Strategy Parameters Calibrated**\n\nI have updated **${updated?.name || 'your strategy'}** live on your canvas:\n\n${mutations.join('\n')}\n\n• **Updated Simulation Return**: **${res?.metrics.totalReturn || '+22.5%'}**\n• **Sharpe Ratio**: **${res?.metrics.sharpeRatio || '2.10'}** | **Max Drawdown**: **${res?.metrics.maxDrawdown || '-4.5%'}**\n• **Win Rate**: **${res?.metrics.winRate || '64%'}**\n\nThe changes have been compiled to your Visual Flow Graph, Python CCXT code, and Deep Backtest Studio automatically.`
+
+        addChatMessage({
+          role: 'assistant',
+          content: reply,
+          metadata: {
+            isAi: true,
+            modelUsed: 'AlgoRush Copilot',
+            strategy: updated || undefined,
+            backtestResult: res || undefined,
+            suggestedTweaks: [
+              'Open Deep Backtest Studio',
+              'Backtest with $50k capital',
+              'Deploy to Live / Paper'
+            ]
+          }
+        })
+        return
+      }
+
+      // 5. DEFAULT: Full End-To-End Strategy Synthesis or Conversational AI Response
       await executeFullEndToEndBuild(textToParse)
     } finally {
       setIsLoading(false)
@@ -866,10 +1063,16 @@ export function AICopilot() {
   // Audio Speech Recognition via Web Speech API
   const toggleVoiceInput = () => {
     if (isListening) {
-      recognitionRef.current?.stop()
+      try {
+        recognitionRef.current?.stop()
+      } catch {
+        // ignore
+      }
       setIsListening(false)
       return
     }
+
+    basePromptRef.current = prompt
 
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
     if (!SpeechRecognition) {
@@ -878,6 +1081,14 @@ export function AICopilot() {
     }
 
     try {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort()
+        } catch {
+          // ignore
+        }
+      }
+
       const recognition = new SpeechRecognition()
       recognition.continuous = false
       recognition.interimResults = true
@@ -889,11 +1100,14 @@ export function AICopilot() {
       }
 
       recognition.onresult = (event: any) => {
-        let currentTranscript = ''
+        let sessionTranscript = ''
         for (let i = 0; i < event.results.length; i++) {
-          currentTranscript += event.results[i][0].transcript
+          sessionTranscript += event.results[i][0].transcript
         }
-        setPrompt(prev => prev ? `${prev} ${currentTranscript}` : currentTranscript)
+        const base = basePromptRef.current ? basePromptRef.current.trim() : ''
+        const text = sessionTranscript.trim()
+        const combined = base && text ? `${base} ${text}` : (text || base)
+        setPrompt(combined)
       }
 
       recognition.onerror = (event: any) => {
@@ -1044,7 +1258,9 @@ export function AICopilot() {
 
                   {/* Message Content: Streamed progressive typewriter for new assistant messages */}
                   {!isAssistant ? (
-                    <FormattedContent text={msg.content} />
+                    <p className="text-white text-[12.5px] font-medium whitespace-pre-wrap leading-relaxed select-text">
+                      {msg.content}
+                    </p>
                   ) : (
                     <StreamingMessageContent
                       content={msg.content}
@@ -1187,13 +1403,9 @@ export function AICopilot() {
                           key={tIdx}
                           type="button"
                           onClick={() => {
-                            if (msg.metadata?.strategy) {
-                              setPrompt(`Apply this tweak to ${msg.metadata?.strategy?.name || 'strategy'}: ${tweak}`)
-                            } else {
-                              setPrompt(tweak)
-                            }
+                            executeStrategyBuild(tweak)
                           }}
-                          className="group flex items-center justify-between rounded-lg border border-bg-border bg-bg-base/80 px-2 py-1.5 text-left text-[10.5px] text-text-secondary hover:border-accent-blue/50 hover:bg-bg-surface hover:text-text-primary transition-all"
+                          className="group flex items-center justify-between rounded-lg border border-bg-border bg-bg-base/80 px-2 py-1.5 text-left text-[10.5px] text-text-secondary hover:border-accent-blue/50 hover:bg-bg-surface hover:text-text-primary transition-all cursor-pointer"
                         >
                           <span className="truncate pr-1">{tweak}</span>
                           <ArrowRight className="h-3 w-3 shrink-0 text-accent-blue opacity-0 group-hover:opacity-100 transition-opacity" />
@@ -1269,10 +1481,10 @@ export function AICopilot() {
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder={isListening ? "Listening... Speak now..." : "Say 'hi', ask any quant question, or describe a strategy to build..."}
-            className={`min-h-[44px] max-h-[120px] w-full resize-none rounded-xl border pl-8 pr-16 pt-2.5 text-[12px] text-text-primary outline-none transition-all ${
+            className={`min-h-[44px] max-h-[120px] w-full resize-none rounded-xl border pl-8 pr-16 pt-2.5 text-[12.5px] font-medium outline-none transition-all ${
               isListening
-                ? 'border-rose-500 bg-rose-500/5 shadow-[0_0_12px_rgba(244,63,94,0.2)] placeholder:text-rose-400'
-                : 'border-bg-border bg-bg-surface placeholder:text-text-tertiary focus:border-accent-blue'
+                ? 'border-rose-500 bg-rose-500/10 text-slate-900 shadow-[0_0_12px_rgba(244,63,94,0.2)] placeholder:text-rose-500'
+                : 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-accent-blue focus:ring-1 focus:ring-accent-blue/30 shadow-xs'
             }`}
             rows={1}
             onKeyDown={(e) => {

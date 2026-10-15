@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { 
   Play, ShieldAlert, FlaskConical, Code2, CheckCircle2, Zap, ShieldCheck, 
   ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X, Timer, BarChart3, Sparkles, LayoutGrid, Terminal, 
-  Sliders, Layers, Flame, RefreshCw, Dna, Activity, BrainCircuit, Wrench, Rocket, LineChart
+  Sliders, Layers, Flame, RefreshCw, Dna, Activity, BrainCircuit, Wrench, Rocket, LineChart, TrendingUp
 } from "lucide-react"
 import { SettingsPanel } from "@/components/builder/SettingsPanel"
 import { NodePropertiesPanel } from "@/components/builder/NodePropertiesPanel"
@@ -18,6 +18,7 @@ import { BacktestDrawer } from "@/components/builder/BacktestDrawer"
 import { AICopilot } from "@/components/builder/AICopilot"
 import { CodeViewer } from "@/components/builder/CodeViewer"
 import { StrategyChartViewer } from "@/components/builder/StrategyChartViewer"
+import { DeepBacktestStudio } from "@/components/builder/DeepBacktestStudio"
 import { DeployStrategyModal } from "@/components/builder/DeployStrategyModal"
 import { AutoOptimizerModal } from "@/components/builder/AutoOptimizerModal"
 import { ComplianceAuditModal } from "@/components/builder/ComplianceAuditModal"
@@ -62,7 +63,8 @@ export default function BuilderPage() {
     groqApiKey,
     geminiApiKey,
     aiModel,
-    selectedNodeId
+    selectedNodeId,
+    backtestResult
   } = useBuilderStore()
   
   const { haltAllTrading } = usePaperTradingStore()
@@ -197,6 +199,18 @@ export default function BuilderPage() {
             </button>
 
             <button 
+              onClick={() => setWorkspaceMode('backtest')}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11.5px] font-bold transition-all ${
+                workspaceMode === 'backtest'
+                  ? 'bg-accent-blue text-white shadow-sm'
+                  : 'text-text-secondary hover:text-text-primary'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              <span>Backtest Studio</span>
+            </button>
+
+            <button 
               onClick={() => setWorkspaceMode('scratchpad')}
               className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11.5px] font-bold transition-all ${
                 workspaceMode === 'scratchpad'
@@ -235,6 +249,26 @@ export default function BuilderPage() {
 
         {/* Right Zone: Institutional Tools & PRIMARY ACTIONS (NEVER OVERFLOWS) */}
         <div className="flex items-center gap-2 shrink-0 ml-auto">
+          {/* Live Backtest Telemetry Pill */}
+          {backtestResult && (
+            <button
+              onClick={() => setWorkspaceMode('backtest')}
+              className="hidden md:flex items-center gap-1.5 rounded-xl border border-bg-border bg-bg-elevated hover:bg-bg-border/60 px-2.5 py-1.5 text-[11px] font-mono transition-all cursor-pointer shadow-xs group"
+              title="Click to open Deep Backtest Studio"
+            >
+              <TrendingUp className="h-3 w-3 text-emerald-400 shrink-0" />
+              <span className={`font-bold ${
+                backtestResult.metrics.totalReturn.startsWith('+') ? 'text-emerald-400' : 'text-rose-400'
+              }`}>
+                {backtestResult.metrics.totalReturn}
+              </span>
+              <span className="text-text-tertiary">|</span>
+              <span className="text-accent-blue font-bold">
+                Sharpe {backtestResult.metrics.sharpeRatio}
+              </span>
+            </button>
+          )}
+
           {/* AI Copilot Status */}
           <div className="flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-400 shadow-xs">
             <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
@@ -575,6 +609,12 @@ export default function BuilderPage() {
         {workspaceMode === 'chart' && (
           <div className="flex-1 h-full w-full overflow-hidden">
             <StrategyChartViewer />
+          </div>
+        )}
+
+        {workspaceMode === 'backtest' && (
+          <div className="flex-1 h-full w-full overflow-hidden">
+            <DeepBacktestStudio />
           </div>
         )}
 

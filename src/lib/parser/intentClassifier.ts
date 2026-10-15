@@ -67,7 +67,10 @@ export function hasStrategyRequirements(text: string): boolean {
   // 6. Specific strategy archetype or setup name (e.g. trend following, mean reversion, grid bot, arbitrage)
   const hasArchetype = /\b(scalp|scalping|momentum|mean\s*reversion|trend\s*following|breakout|arbitrage|cash\s*and\s*carry|basis\s*trading|grid\s*(bot|trading)|pairs\s*trading|triangular)\b/i.test(text);
 
-  return hasAsset || hasIndicator || hasTimeframe || hasCondition || hasRiskParams || hasArchetype;
+  // 7. Trading action / direction / style / algorithmic terms
+  const hasTradeAction = /\b(long|short|buy|sell|trade|trading|algo|algorithm|flagship|default|golden\s*cross|death\s*cross|profitable)\b/i.test(text);
+
+  return hasAsset || hasIndicator || hasTimeframe || hasCondition || hasRiskParams || hasArchetype || hasTradeAction;
 }
 
 /**
@@ -140,6 +143,22 @@ export function classifyUserIntent(
         category: 'GREETING'
       };
     }
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // STAGE 1.8: Strategy Search & Discovery Queries
+  // (e.g. "search strategy", "search in strategy", "search for ETH strategy", "find momentum strategy", "show me strategies")
+  // ──────────────────────────────────────────────────────────────────────────
+  const isSearchQuery = /\b(search|find|lookup|browse|recommend|show\s*me|list)\b.*\b(strateg|strat|bot|algo|setup|system)/i.test(text) ||
+    /\b(search\s*in\s*strategy|strategy\s*search)\b/i.test(text);
+
+  if (isSearchQuery) {
+    return {
+      intent: 'CONVERSATIONAL',
+      confidence: 0.98,
+      reason: 'Strategy search and discovery query',
+      category: 'STRATEGY_SEARCH'
+    };
   }
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -345,15 +364,17 @@ export function classifyUserIntent(
 
   // ──────────────────────────────────────────────────────────────────────────
   // STAGE 7: Explicit Backtest / Simulation Directives
-  // (e.g. "backtest BTC when 20 EMA crosses 50 EMA", "simulate ETH on 15m")
+  // (e.g. "backtest BTC when 20 EMA crosses 50 EMA", "backtest this over 180 days with $50k", "simulate ETH on 15m", "deep backtest")
   // ──────────────────────────────────────────────────────────────────────────
-  const isBacktestCommand = /^(backtest|simulate|run\s*backtest)\b/i.test(text) &&
-    /\b(btc|eth|sol|crypto|when|with|on|using|strategy|ema|rsi)\b/i.test(text);
+  const isBacktestCommand = (
+    /\b(backtest|simulate|run\s*backtest|run\s*simulation)\b/i.test(text) &&
+    (/\b(btc|eth|sol|crypto|when|with|on|using|strategy|ema|rsi|days?|capital|\$|\d+k|slippage|fee|horizon|lookback)\b/i.test(text) || /\b(this|it|current|the\s*strategy|deep\s*backtest|backtest\s*testing)\b/i.test(text))
+  ) || /^(deep\s*backtest|run\s*deep\s*backtest|run\s*backtest|backtest|simulate\s*\d+|test\s*backtest)\b/i.test(text);
 
-  if (isBacktestCommand) {
+  if (isBacktestCommand && !isQuestionStarter) {
     return {
       intent: 'STRATEGY_BUILD',
-      confidence: 0.95,
+      confidence: 0.96,
       reason: 'Explicit backtest simulation request',
       category: 'STRATEGY_BACKTEST'
     };

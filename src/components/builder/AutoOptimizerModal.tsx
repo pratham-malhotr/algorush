@@ -56,7 +56,7 @@ export function AutoOptimizerModal({ isOpen, onClose }: AutoOptimizerModalProps)
           id: 'opt-entry-2',
           left: { type: 'RSI' as const, parameters: { period: selectedCandidate.genes.rsi_period } },
           comparator: 'LESS_THAN' as const,
-          right: 42
+          right: 70
         }
       ],
       riskParameters: {

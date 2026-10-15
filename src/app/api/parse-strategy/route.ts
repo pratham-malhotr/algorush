@@ -907,20 +907,54 @@ function extractExitConditions(t: string): any[] {
     });
   }
 
-  // Bollinger Band exit: "exit when price reaches upper bollinger", "target lower band"
-  if (/(?:exit|close|target)\s*(?:at|when)?\s*(?:price\s*)?(?:reaches?\s*)?(upper|lower)\s*bollinger/i.test(t)) {
-    const isUpper = /upper/i.test(t);
+  // Moving Average Cross exit: "exit when 20 EMA crosses below 50 EMA", "exit on 50/200 death cross"
+  const exitMaCrossRegex = /(?:exit|close|cover)\s*(?:when|if|on)\s*(?:the\s*)?(\d+)\s*(ema|sma|wma|hma)\s*cross(?:es)?\s*(below|above)\s*(?:the\s*)?(\d+)\s*(ema|sma|wma|hma)/i;
+  const exitMaMatch = t.match(exitMaCrossRegex);
+  if (exitMaMatch) {
+    const p1 = parseInt(exitMaMatch[1]);
+    const t1 = exitMaMatch[2].toUpperCase();
+    const isBelow = exitMaMatch[3].toLowerCase() === 'below';
+    const p2 = parseInt(exitMaMatch[4]);
+    const t2 = exitMaMatch[5].toUpperCase();
+    conditions.push({
+      id: mkId(),
+      left: { type: t1, parameters: { period: p1 } },
+      comparator: isBelow ? 'CROSSES_BELOW' : 'CROSSES_ABOVE',
+      right: { type: t2, parameters: { period: p2 } },
+      logicalOperator: 'OR'
+    });
+  }
+
+  // Price Cross MA exit: "exit when price crosses below 50 EMA"
+  const exitPriceMaRegex = /(?:exit|close|cover)\s*(?:when|if)\s*price\s*(?:crosses?\s*below|<|drops?\s*below|falls?\s*below)\s*(?:the\s*)?(\d+)\s*(ema|sma|wma|hma)/i;
+  const exitPriceMaMatch = t.match(exitPriceMaRegex);
+  if (exitPriceMaMatch) {
+    conditions.push({
+      id: mkId(),
+      left: { type: 'PRICE' },
+      comparator: 'CROSSES_BELOW',
+      right: { type: exitPriceMaMatch[2].toUpperCase(), parameters: { period: parseInt(exitPriceMaMatch[1]) } },
+      logicalOperator: 'OR'
+    });
+  }
+
+  // Bollinger Band exit: "exit when price reaches upper bollinger", "target lower band", "exit at upper band"
+  if (/(?:exit|close|target)\s*(?:at|when)?\s*(?:price\s*)?(?:reaches?|hits?|touches?)?\s*(upper|lower|middle)\s*(?:bollinger|bb|band)/i.test(t)) {
+    const bandMatch = t.match(/(upper|lower|middle)\s*(?:bollinger|bb|band)/i);
+    const bandType = bandMatch ? bandMatch[1].toLowerCase() : 'upper';
+    const targetType = bandType === 'lower' ? 'BOLLINGER_LOWER' : bandType === 'middle' ? 'BOLLINGER_MIDDLE' : 'BOLLINGER_UPPER';
+    const isUpper = bandType === 'upper';
     conditions.push({
       id: mkId(),
       left: { type: 'PRICE' },
       comparator: isUpper ? 'GREATER_THAN' : 'LESS_THAN',
-      right: { type: isUpper ? 'BOLLINGER_UPPER' : 'BOLLINGER_LOWER', parameters: { period: 20, multiplier: 2.0 } },
+      right: { type: targetType, parameters: { period: 20, multiplier: 2.0 } },
       logicalOperator: 'OR'
     });
   }
 
   // MA Cross exit: "exit on 50/200 death cross"
-  if (/(?:exit|close)\s*(?:on|when)\s*death\s*cross/i.test(t)) {
+  if (/(?:exit|close)\s*(?:on|when)\s*death\s*cross/i.test(t) && !conditions.some(c => c.comparator === 'CROSSES_BELOW' && c.left?.type === 'EMA')) {
     conditions.push({
       id: mkId(),
       left: { type: 'EMA', parameters: { period: 50 } },

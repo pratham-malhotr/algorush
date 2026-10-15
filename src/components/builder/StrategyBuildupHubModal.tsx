@@ -107,6 +107,8 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
 
           <button
             type="button"
+            data-testid="close-buildup-modal"
+            aria-label="Close Buildup Modal"
             onClick={() => setIsBuildupHubOpen(false)}
             className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary transition-colors"
           >

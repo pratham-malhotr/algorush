@@ -142,8 +142,8 @@ interface BuilderState {
   undo: () => void
   redo: () => void
 
-  workspaceMode: 'canvas' | 'chart' | 'scratchpad' | 'code'
-  setWorkspaceMode: (mode: 'canvas' | 'chart' | 'scratchpad' | 'code') => void
+  workspaceMode: 'canvas' | 'chart' | 'backtest' | 'scratchpad' | 'code'
+  setWorkspaceMode: (mode: 'canvas' | 'chart' | 'backtest' | 'scratchpad' | 'code') => void
   isOptimizerModalOpen: boolean
   setIsOptimizerModalOpen: (isOpen: boolean) => void
   isDeployModalOpen: boolean
@@ -154,6 +154,18 @@ interface BuilderState {
   autoLayoutNodes: () => void
 
   updateStrategy: (dsl: StrategyDSL) => void
+  mutateCurrentStrategy: (updates: {
+    leverage?: number;
+    stopLoss?: number;
+    takeProfit?: number;
+    trailingStop?: number;
+    symbol?: string;
+    timeframe?: string;
+    quantityValue?: number;
+    orderType?: 'MARKET' | 'LIMIT' | 'STOP' | 'STOP_LIMIT' | 'TRAILING_STOP' | 'TWAP' | 'GRID_LIMIT';
+    side?: 'BUY' | 'SELL';
+    name?: string;
+  }) => void
   onNodesChange: OnNodesChange
   onEdgesChange: OnEdgesChange
   onConnect: OnConnect
@@ -177,6 +189,15 @@ interface BuilderState {
   setTimeframe: (tf: string) => void
   setAllocation: (allocation: number) => void
   setMaxPerTrade: (max: number) => void
+  
+  // Advanced Backtest Configuration & Execution
+  backtestCapital: number
+  backtestDays: number
+  backtestSlippage: number
+  backtestFeeRate: number
+  backtestBenchmark: string
+  setBacktestConfig: (config: Partial<{ capital: number; days: number; slippage: number; feeRate: number; benchmark: string }>) => void
+  runCustomBacktest: (config?: Partial<{ capital: number; days: number; slippage: number; feeRate: number; benchmark: string }>) => BacktestResult | null
   
   setIsBacktestDrawerOpen: (isOpen: boolean) => void
   setBacktestResult: (result: BacktestResult | null) => void
@@ -346,6 +367,107 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
   },
 
   updateStrategy: (dsl: StrategyDSL) => set({ strategyDSL: dsl }),
+
+  mutateCurrentStrategy: (updates) => {
+    const current = get().strategyDSL
+    if (!current) return
+
+    const newLeverage = updates.leverage ?? current.action?.leverage ?? current.riskParameters?.leverage ?? 1
+    const newStopLoss = updates.stopLoss ?? current.riskParameters?.stopLossPercentage ?? 3
+    const newTakeProfit = updates.takeProfit ?? current.riskParameters?.takeProfitPercentage ?? 6
+    const newTrailingStop = updates.trailingStop !== undefined ? updates.trailingStop : current.riskParameters?.trailingStopPercentage
+    const newSymbol = updates.symbol ?? current.instruments?.[0]?.symbol ?? get().tradingPair ?? 'BTC/USDT'
+    const newTimeframe = updates.timeframe ?? current.timeframe ?? get().timeframe ?? '15m'
+    const newSide = updates.side ?? current.action?.type ?? 'BUY'
+    const newQuantity = updates.quantityValue ?? current.action?.quantityValue ?? 50
+    const newOrderType = updates.orderType ?? current.action?.orderType ?? 'MARKET'
+
+    if (updates.symbol) set({ tradingPair: newSymbol })
+    if (updates.timeframe) set({ timeframe: newTimeframe })
+    if (updates.name) set({ strategyName: updates.name })
+
+    const updatedDSL: StrategyDSL = {
+      ...current,
+      name: updates.name || current.name,
+      instruments: [{ symbol: newSymbol, assetClass: 'CRYPTO' }],
+      timeframe: newTimeframe as any,
+      action: {
+        ...current.action,
+        type: newSide,
+        orderType: newOrderType as any,
+        quantityValue: newQuantity,
+        leverage: newLeverage,
+      },
+      riskParameters: {
+        ...current.riskParameters,
+        stopLossPercentage: newStopLoss,
+        takeProfitPercentage: newTakeProfit,
+        trailingStopPercentage: newTrailingStop,
+        leverage: newLeverage,
+      }
+    }
+
+    // Visually update the nodes on the canvas
+    const updatedNodes = get().nodes.map(node => {
+      if (node.type === 'executeNode') {
+        const isShort = newSide === 'SELL'
+        const levStr = newLeverage > 1 ? ` (${newLeverage}x Lev)` : ''
+        const qtyStr = `${newQuantity}%`
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            label: `${isShort ? 'SHORT' : 'BUY'} ${qtyStr}${levStr}`,
+            dslAction: { 
+              ...node.data?.dslAction, 
+              type: newSide, 
+              orderType: newOrderType,
+              leverage: newLeverage, 
+              quantityValue: newQuantity 
+            }
+          }
+        }
+      }
+      if (node.type === 'riskNode') {
+        const trailStr = newTrailingStop ? ` / Trail ${newTrailingStop}%` : ''
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            label: `Risk Bracket (SL ${newStopLoss}% / TP ${newTakeProfit}%${trailStr})`,
+            dslRisk: { 
+              ...node.data?.dslRisk, 
+              stopLossPercentage: newStopLoss, 
+              takeProfitPercentage: newTakeProfit, 
+              trailingStopPercentage: newTrailingStop, 
+              leverage: newLeverage 
+            }
+          }
+        }
+      }
+      return node
+    })
+
+    set({
+      strategyDSL: updatedDSL,
+      nodes: updatedNodes
+    })
+
+    // Instant backtest recalculation
+    const { price, volatility } = getRealisticAssetPrice(newSymbol)
+    const currentDays = get().backtestDays || 90
+    const data = generateMockData(currentDays, price, newTimeframe, volatility, `${newSymbol}_${newTimeframe}_${currentDays}`)
+    const freshResult = runLocalBacktest(
+      updatedDSL, 
+      data, 
+      get().backtestCapital || 10000, 
+      newLeverage, 
+      (get().backtestFeeRate || 0.05) / 100, 
+      (get().backtestSlippage || 0.03) / 100
+    )
+    set({ backtestResult: freshResult })
+    toast.success("Strategy updated and re-backtested live!")
+  },
 
   onNodesChange: (changes: NodeChange[]) => {
     const newNodes = applyNodeChanges(changes, get().nodes)
@@ -751,8 +873,12 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
       backtestResult: null,
     })
     get().compileGraphToDSL()
-    const data = generateMockData(90)
-    const freshResult = runLocalBacktest(get().strategyDSL, data)
+    const strat = get().strategyDSL
+    const p = strat?.instruments?.[0]?.symbol || pair
+    const t = strat?.timeframe || tf
+    const { price, volatility } = getRealisticAssetPrice(p)
+    const data = generateMockData(90, price, t, volatility, `${p}_${t}_90`)
+    const freshResult = runLocalBacktest(strat, data)
     set({ backtestResult: freshResult })
     toast.success(`Loaded institutional preset: ${name}`)
   },
@@ -920,7 +1046,8 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
       workspaceMode: 'canvas',
     })
 
-    const data = generateMockData(90)
+    const { price, volatility } = getRealisticAssetPrice(pair)
+    const data = generateMockData(90, price, tf, volatility, `${pair}_${tf}_90`)
     const freshResult = runLocalBacktest(strat, data)
     set({ backtestResult: freshResult })
     toast.success(`Loaded strategy '${name}' into Builder Canvas`)
@@ -988,25 +1115,64 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
   },
   setMaxPerTrade: (max) => set({ maxPerTrade: max }),
   
+  // Advanced Backtest Configuration & Execution
+  backtestCapital: 10000,
+  backtestDays: 90,
+  backtestSlippage: 0.03,
+  backtestFeeRate: 0.05,
+  backtestBenchmark: 'BTC/USDT',
+  setBacktestConfig: (config) => set((state) => ({ ...state, ...config })),
+
+  runCustomBacktest: (config) => {
+    if (config) {
+      set((state) => ({
+        backtestCapital: config.capital ?? state.backtestCapital,
+        backtestDays: config.days ?? state.backtestDays,
+        backtestSlippage: config.slippage ?? state.backtestSlippage,
+        backtestFeeRate: config.feeRate ?? state.backtestFeeRate,
+        backtestBenchmark: config.benchmark ?? state.backtestBenchmark,
+      }))
+    }
+    const state = get()
+    const activeStrat = state.strategyDSL
+    const symbol = activeStrat?.instruments?.[0]?.symbol || state.tradingPair || "BTC/USDT"
+    const tf = activeStrat?.timeframe || state.timeframe || "15m"
+    const { price, volatility } = getRealisticAssetPrice(symbol)
+    const days = config?.days ?? state.backtestDays ?? 90
+    const capital = config?.capital ?? state.backtestCapital ?? 10000
+    const fee = (config?.feeRate ?? state.backtestFeeRate ?? 0.05) / 100
+    const slip = (config?.slippage ?? state.backtestSlippage ?? 0.03) / 100
+    const lev = activeStrat?.action?.leverage || activeStrat?.riskParameters?.leverage || 5
+
+    const data = generateMockData(days, price, tf, volatility, `${symbol}_${tf}_${days}`)
+    const result = runLocalBacktest(activeStrat, data, capital, lev, fee, slip)
+    set({ backtestResult: result })
+    return result
+  },
+
   setIsBacktestDrawerOpen: (isOpen) => set({ isBacktestDrawerOpen: isOpen }),
   setBacktestResult: (result) => set({ backtestResult: result }),
   runBacktest: () => {
     set({ isBacktesting: true })
     setTimeout(() => {
-      const activeStrat = get().strategyDSL
-      const symbol = activeStrat?.instruments?.[0]?.symbol || get().tradingPair || "BTC/USDT"
-      const tf = activeStrat?.timeframe || get().timeframe || "15m"
+      const state = get()
+      const activeStrat = state.strategyDSL
+      const symbol = activeStrat?.instruments?.[0]?.symbol || state.tradingPair || "BTC/USDT"
+      const tf = activeStrat?.timeframe || state.timeframe || "15m"
+      const days = state.backtestDays || 90
       const { price, volatility } = getRealisticAssetPrice(symbol)
-      const data = generateMockData(90, price, tf, volatility)
+      const data = generateMockData(days, price, tf, volatility, `${symbol}_${tf}_${days}`)
       const lev = activeStrat?.action?.leverage || activeStrat?.riskParameters?.leverage || 5
-      const result = runLocalBacktest(activeStrat, data, 10000, lev, 0.05, 0.03) 
+      const fee = (state.backtestFeeRate || 0.05) / 100
+      const slip = (state.backtestSlippage || 0.03) / 100
+      const result = runLocalBacktest(activeStrat, data, state.backtestCapital || 10000, lev, fee, slip) 
       set({ 
         isBacktesting: false, 
         isBacktestDrawerOpen: true,
         backtestResult: result
       })
       toast.success("Quant backtest engine completed!")
-    }, 1500)
+    }, 900)
   },
 
   executeFullEndToEndBuild: async (textToParse: string) => {
@@ -1256,9 +1422,12 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
         const symbol = strat.instruments?.[0]?.symbol || "BTC/USDT"
         const tf = strat.timeframe || "15m"
         const { price, volatility } = getRealisticAssetPrice(symbol)
-        const freshData = generateMockData(90, price, tf, volatility)
+        const bDays = get().backtestDays || 90
+        const freshData = generateMockData(bDays, price, tf, volatility, `${symbol}_${tf}_${bDays}`)
         const lev = strat.action?.leverage || strat.riskParameters?.leverage || 5
-        const freshResult = runLocalBacktest(strat, freshData, 10000, lev, 0.05, 0.03)
+        const fee = (get().backtestFeeRate || 0.05) / 100
+        const slip = (get().backtestSlippage || 0.03) / 100
+        const freshResult = runLocalBacktest(strat, freshData, get().backtestCapital || 10000, lev, fee, slip)
         setBacktestResult(freshResult)
 
         set({ buildupPipelineStage: 6 }) // 6: Completed!

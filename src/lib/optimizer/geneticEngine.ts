@@ -72,6 +72,7 @@ export function runGeneticOptimization(
             left: { type: 'EMA' as const, parameters: { period: emaFast } },
             comparator: 'CROSSES_ABOVE' as const,
             right: { type: 'EMA' as const, parameters: { period: emaSlow } },
+
             logicalOperator: 'AND' as const
           },
           {
