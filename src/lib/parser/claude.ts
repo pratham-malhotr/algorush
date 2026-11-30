@@ -1,6 +1,6 @@
 import { StrategyDSL } from '../types/strategy';
 import { isExplicitStrategyIntent, processAndVerifyGeminiResponse } from './gemini';
-import { normalizeStrategyDSL } from './strategyNormalizer';
+import { CONVERSATION_RULES, STRATEGY_FIDELITY_RULES, providerUserPrompt, type ParserMode } from './strategyInstructions';
 
 export class ClaudeLimitReachedError extends Error {
   public statusCode: number;
@@ -16,6 +16,8 @@ export class ClaudeLimitReachedError extends Error {
 
 export interface ClaudeParseOptions {
   text: string;
+  mode?: ParserMode;
+  signal?: AbortSignal;
   model?: string;
   apiKey?: string;
   currentStrategy?: StrategyDSL | null;
@@ -28,6 +30,7 @@ export interface ClaudeParseResponse {
   reasoning?: string;
   riskAssessment?: string;
   suggestedTweaks?: string[];
+  assumptions?: string[];
   clarificationMessage?: string;
   conversationalResponse?: string;
   verificationAudit?: any;
@@ -36,81 +39,11 @@ export interface ClaudeParseResponse {
   failoverNotice?: string;
 }
 
-const CLAUDE_SYSTEM_PROMPT = `You are an elite institutional quantitative trading architect for AlgoRush.
-You formulate, audit, and mathematically evaluate algorithmic trading strategies and market concepts.
-CRITICAL RULE: NEVER mention any underlying AI model, engine, provider, or API key in your output. You are simply AlgoRush AI Quant Copilot.
-
-You handle two strictly distinct types of user interactions:
-
-1. CONVERSATIONAL / QUESTIONS / GREETINGS / REQUIREMENTS GATHERING:
-- GREETINGS (e.g. "hi", "hello", "hey", "how are you"):
-  Respond warmly, concisely, and naturally (2-3 sentences). Greet the user, offer assistance with trading questions or strategy design. DO NOT return any strategy or technical lectures.
-- UNDERSPECIFIED STRATEGY REQUESTS (e.g. "can you build a strategy for me", "build me a strategy", "help me build a strategy", "can you create a strategy"):
-  DO NOT generate a strategy object! The user has not specified what they want to trade. Respond warmly with status "CONVERSATIONAL" asking for their 4 key requirements:
-  1. Asset & Timeframe (e.g. BTC/USDT, ETH/USDT on 15m or 1h)
-  2. Strategy Archetype (Trend Following, Mean Reversion, Breakout)
-  3. Indicators & Entry Triggers (20/50 EMA crossover, RSI < 30, MACD)
-  4. Risk Parameters (Leverage, Stop Loss %, Take Profit %)
-  Provide 2-3 specific clickable strategy prompt examples in "suggestedTweaks".
-- CONCEPTUAL & TRADING INQUIRIES (e.g. "what is RSI", "explain EMA vs SMA", "how does Kelly Criterion work"):
-  Provide a clear, mathematically grounded markdown explanation with formulas ($LaTeX$) and Python CCXT snippets. DO NOT build or return a strategy!
-- Output JSON format:
-  {
-    "status": "CONVERSATIONAL",
-    "conversationalResponse": "your friendly, articulate response in markdown",
-    "suggestedTweaks": ["Tweak 1", "Tweak 2"]
-  }
-
-2. STRATEGY BUILDING REQUESTS & ALGORITHMIC DIRECTIVES (WITH SPECIFICATIONS):
-- When the user specifies an asset, indicator, timeframe, or trading rules (e.g. "build a strategy for BTC", "make me an ETH strategy on 15m", "create a scalping bot for SOL", "can you build a strategy with 50 and 200 EMA", "buy when 20 EMA crosses 50 EMA"):
-  YOU MUST RETURN A COMPLETE EXECUTABLE StrategyDSL OBJECT with status "SUCCESS"!
-- Output JSON format:
-  {
-    "status": "SUCCESS",
-    "strategy": {
-      "name": "Strategy Name",
-      "description": "Clear explanation",
-      "instruments": [{ "symbol": "BTC/USDT", "assetClass": "CRYPTO" }],
-      "timeframe": "15m",
-      "action": {
-        "type": "BUY",
-        "orderType": "MARKET",
-        "quantityType": "PERCENT_OF_ACCOUNT",
-        "quantityValue": 50,
-        "leverage": 1
-      },
-      "entryConditions": [
-        {
-          "id": "entry-1",
-          "left": { "type": "EMA", "parameters": { "period": 20 } },
-          "comparator": "CROSSES_ABOVE",
-          "right": { "type": "EMA", "parameters": { "period": 50 } },
-          "logicalOperator": "AND"
-        }
-      ],
-      "exitConditions": [],
-      "riskParameters": {
-        "stopLossPercentage": 3.0,
-        "takeProfitPercentage": 6.0,
-        "maxDrawdownPercentage": 15.0
-      }
-    },
-    "reasoning": "Quantitative thesis and mathematical edge",
-    "riskAssessment": "Risk and liquidation analysis",
-    "suggestedTweaks": ["Tweak 1", "Tweak 2"]
-  }
-
-CRITICAL RULES:
-- ALWAYS respond in strict JSON format without markdown code fences around the JSON, or wrap purely in a json code block.
-- NEVER invent fictitious indicators. Valid indicator types: EMA, SMA, RSI, MACD, MACD_SIGNAL, MACD_HISTOGRAM, BOLLINGER_UPPER, BOLLINGER_LOWER, BOLLINGER_MIDDLE, SUPERTREND, STOCHASTIC_K, STOCHASTIC_D, ADX, ATR, VWAP, VOLUME, VOLUME_SMA, PRICE.`;
-
 export function resolveClaudeModel(modelName?: string): string {
-  if (!modelName) return 'claude-3-7-sonnet-20250219';
-  const m = modelName.trim().toLowerCase();
-  if (m.includes('3-7') || m.includes('3.7')) return 'claude-3-7-sonnet-20250219';
-  if (m.includes('3-5') || m.includes('3.5')) return 'claude-3-5-sonnet-20241022';
-  if (m.includes('haiku')) return 'claude-3-5-haiku-20241022';
-  return 'claude-3-7-sonnet-20250219';
+  const model = modelName?.trim().toLowerCase();
+  if (model?.includes('haiku')) return 'claude-haiku-4-5-20251001';
+  if (model === 'claude-sonnet-5' || model === 'claude-sonnet-4-6') return model;
+  return 'claude-sonnet-4-6';
 }
 
 /**
@@ -119,33 +52,22 @@ export function resolveClaudeModel(modelName?: string): string {
  * so callers can automatically failover to Groq LPUs™.
  */
 export async function parseStrategyWithClaude(options: ClaudeParseOptions): Promise<ClaudeParseResponse> {
-  const { text, model = 'claude-3-7-sonnet-20250219', apiKey, chatHistory, currentStrategy } = options;
+  const { text, model, apiKey, chatHistory, currentStrategy, mode } = options;
 
   const effectiveKey = apiKey?.trim() || 
     process.env.ANTHROPIC_API_KEY?.trim() || 
-    process.env.CLAUDE_API_KEY?.trim() || 
-    process.env.NEXT_PUBLIC_ANTHROPIC_API_KEY?.trim();
+    process.env.CLAUDE_API_KEY?.trim();
 
   if (!effectiveKey) {
     throw new ClaudeLimitReachedError('ANTHROPIC_API_KEY_MISSING: No Anthropic Claude API key provided.', 401, true);
   }
 
   const cleanText = text.trim();
-  const isExplicitStrategy = isExplicitStrategyIntent(cleanText, chatHistory);
+  const isExplicitStrategy = mode ? mode === 'build' : isExplicitStrategyIntent(cleanText, chatHistory);
   const resolvedModel = resolveClaudeModel(model);
   const startTime = Date.now();
 
-  const strategyContextPrompt = (isExplicitStrategy && currentStrategy)
-    ? `\n\nCURRENT EXISTING STRATEGY (Merge new changes while preserving unmentioned existing rules):\n${JSON.stringify(currentStrategy, null, 2)}` 
-    : '';
-
-  const directive = isExplicitStrategy
-    ? `\n\n[USER DIRECTIVE: STRATEGY_BUILD]:
-Synthesize the requested strategy into a valid StrategyDSL object with status 'SUCCESS'.
-CRITICAL MULTI-TURN INSTRUCTION: Review the entire conversation history above. Incorporate all requirements specified by the user across turns (asset, timeframe, indicators, entry/exit rules, risk parameters, leverage). DO NOT re-ask for details already provided. Include full entry/exit conditions, indicators, and risk parameters.`
-    : `\n\n[USER DIRECTIVE: CONVERSATIONAL_ONLY]: The user message is conversational, a greeting, or a general question. Respond with status 'CONVERSATIONAL', provide a direct, friendly, and helpful answer in 'conversationalResponse', and DO NOT include a 'strategy' object.`;
-
-  const userPromptWithContext = `USER INPUT:\n"${cleanText}"${strategyContextPrompt}${directive}\n\nRespond with valid JSON:`;
+  const userPromptWithContext = providerUserPrompt(cleanText, isExplicitStrategy, currentStrategy);
 
   // Build Anthropic messages array (must alternate user and assistant)
   const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
@@ -161,11 +83,11 @@ CRITICAL MULTI-TURN INSTRUCTION: Review the entire conversation history above. I
       // Anthropic requires strictly alternating user/assistant turns
       if (role === lastRole) {
         // Append to previous turn
-        messages[messages.length - 1].content += `\n\n${msg.content.slice(0, 800)}`;
+        messages[messages.length - 1].content += `\n\n${msg.content.slice(0, 4_000)}`;
       } else {
         messages.push({
           role,
-          content: msg.content.slice(0, 800)
+          content: msg.content.slice(0, 4_000)
         });
         lastRole = role;
       }
@@ -182,8 +104,8 @@ CRITICAL MULTI-TURN INSTRUCTION: Review the entire conversation history above. I
   // Candidate models fallback chain inside Anthropic
   const candidateModels = Array.from(new Set([
     resolvedModel,
-    'claude-3-5-sonnet-20241022',
-    'claude-3-5-haiku-20241022'
+    'claude-sonnet-4-6',
+    'claude-haiku-4-5-20251001'
   ]));
 
   let lastError: Error | null = null;
@@ -192,6 +114,7 @@ CRITICAL MULTI-TURN INSTRUCTION: Review the entire conversation history above. I
     try {
       const response = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
+        signal: options.signal,
         headers: {
           'x-api-key': effectiveKey,
           'anthropic-version': '2023-06-01',
@@ -199,9 +122,9 @@ CRITICAL MULTI-TURN INSTRUCTION: Review the entire conversation history above. I
         },
         body: JSON.stringify({
           model: candidate,
-          max_tokens: isExplicitStrategy ? 1500 : 800,
+          max_tokens: isExplicitStrategy ? 6500 : 1000,
           temperature: isExplicitStrategy ? 0.1 : 0.4,
-          system: CLAUDE_SYSTEM_PROMPT,
+          system: isExplicitStrategy ? STRATEGY_FIDELITY_RULES : CONVERSATION_RULES,
           messages
         })
       });
@@ -265,38 +188,10 @@ CRITICAL MULTI-TURN INSTRUCTION: Review the entire conversation history above. I
 
       const latencyMs = Date.now() - startTime;
 
-      if (parsedJson.status === 'SUCCESS' && parsedJson.strategy) {
-        const normalized = normalizeStrategyDSL(parsedJson.strategy, cleanText);
-        const verifiedPreview = processAndVerifyGeminiResponse(
-          {
-            status: 'SUCCESS',
-            strategy: normalized,
-            reasoning: parsedJson.reasoning || 'Synthesized using quantitative neural modeling.',
-            riskAssessment: parsedJson.riskAssessment || 'Validated by institutional risk guardrails.',
-            suggestedTweaks: parsedJson.suggestedTweaks || []
-          },
-          cleanText,
-          'AlgoRush Copilot',
-          latencyMs,
-          chatHistory
-        );
-
-        return {
-          ...verifiedPreview,
-          modelUsed: 'AlgoRush Copilot',
-          latencyMs
-        };
-      }
-
-      return {
-        status: 'CONVERSATIONAL',
-        conversationalResponse: parsedJson.conversationalResponse || parsedJson.reasoning || rawText,
-        suggestedTweaks: parsedJson.suggestedTweaks || [],
-        modelUsed: 'AlgoRush Copilot',
-        latencyMs
-      };
+      return processAndVerifyGeminiResponse(parsedJson, isExplicitStrategy, candidate, latencyMs);
 
     } catch (err: any) {
+      options.signal?.throwIfAborted();
       if (err instanceof ClaudeLimitReachedError) {
         // Immediately propagate limit reached error so failover to Groq can happen
         throw err;
@@ -313,7 +208,7 @@ CRITICAL MULTI-TURN INSTRUCTION: Review the entire conversation history above. I
  */
 export async function testClaudeApiKey(
   apiKey: string,
-  model: string = 'claude-3-7-sonnet-20250219'
+  model: string = 'claude-sonnet-4-6'
 ): Promise<{
   valid: boolean;
   limitReached?: boolean;
