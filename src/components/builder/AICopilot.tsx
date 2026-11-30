@@ -756,7 +756,6 @@ export function AICopilot() {
     addChatMessage, 
     clearChatHistory,
     strategyDSL,
-    mutateCurrentStrategy,
     backtestResult,
     backtestCapital,
     backtestDays,
@@ -956,96 +955,6 @@ export function AICopilot() {
         return
       }
 
-      // 4. INCREMENTAL RULE MUTATION DIRECTIVE
-      // e.g. "tighten stop loss to 1.5% and change leverage to 8x", "set stop loss 2%", "change timeframe to 1h", "switch to SOL/USDT"
-      const isIncremental = strategyDSL && (
-        /\b(stop[\s-]*loss|sl|take[\s-]*profit|tp|trailing\s*stop|leverage|\d+x|timeframe|pair|symbol)\b/i.test(t) &&
-        /\b(change|set|tighten|loosen|update|modify|adjust|switch|make|increase|decrease|to|at)\b/i.test(t)
-      );
-
-      if (isIncremental) {
-        addChatMessage({ role: 'user', content: textToParse })
-
-        let sl: number | undefined
-        let tp: number | undefined
-        let trail: number | undefined
-        let lev: number | undefined
-        let tf: string | undefined
-        let symbol: string | undefined
-
-        // Stop Loss
-        const slMatch = t.match(/(?:stop[\s-]*loss|sl)\s*(?:to|at|of)?\s*(\d+(?:\.\d+)?)\s*%/i) ||
-                        t.match(/(\d+(?:\.\d+)?)\s*%\s*(?:stop[\s-]*loss|sl)/i)
-        if (slMatch) sl = parseFloat(slMatch[1])
-
-        // Take Profit
-        const tpMatch = t.match(/(?:take[\s-]*profit|tp)\s*(?:to|at|of)?\s*(\d+(?:\.\d+)?)\s*%/i) ||
-                        t.match(/(\d+(?:\.\d+)?)\s*%\s*(?:take[\s-]*profit|tp)/i)
-        if (tpMatch) tp = parseFloat(tpMatch[1])
-
-        // Trailing Stop
-        const trailMatch = t.match(/trailing\s*(?:stop)?\s*(?:to|at|of)?\s*(\d+(?:\.\d+)?)\s*%/i)
-        if (trailMatch) trail = parseFloat(trailMatch[1])
-
-        // Leverage
-        const levMatch = t.match(/(?:leverage\s*(?:to|at)?\s*|set\s*)(\d+)x?\b/i) || t.match(/(\d+)x\s*leverage/i)
-        if (levMatch) {
-          const l = parseInt(levMatch[1])
-          if (l >= 1 && l <= 50) lev = l
-        }
-
-        // Timeframe
-        const tfMatch = t.match(/\b(1m|5m|15m|30m|1h|2h|4h|1d)\b/i)
-        if (tfMatch) tf = tfMatch[1]
-
-        // Symbol
-        if (/\b(eth|ethereum)\b/i.test(t)) symbol = 'ETH/USDT'
-        else if (/\b(btc|bitcoin)\b/i.test(t)) symbol = 'BTC/USDT'
-        else if (/\b(sol|solana)\b/i.test(t)) symbol = 'SOL/USDT'
-        else if (/\b(near)\b/i.test(t)) symbol = 'NEAR/USDT'
-        else if (/\b(paxg|gold)\b/i.test(t)) symbol = 'PAXG/USDT'
-
-        mutateCurrentStrategy({
-          stopLoss: sl,
-          takeProfit: tp,
-          trailingStop: trail,
-          leverage: lev,
-          timeframe: tf,
-          symbol
-        })
-
-        const updated = useBuilderStore.getState().strategyDSL
-        const res = useBuilderStore.getState().backtestResult
-
-        const mutations = []
-        if (sl !== undefined) mutations.push(`• Stop Loss: **${sl}%**`)
-        if (tp !== undefined) mutations.push(`• Take Profit: **${tp}%**`)
-        if (trail !== undefined) mutations.push(`• Trailing Stop: **${trail}%**`)
-        if (lev !== undefined) mutations.push(`• Leverage: **${lev}x**`)
-        if (tf !== undefined) mutations.push(`• Timeframe: **${tf}**`)
-        if (symbol !== undefined) mutations.push(`• Trading Pair: **${symbol}**`)
-
-        const reply = `### ⚡ **Strategy Parameters Calibrated**\n\nI have updated **${updated?.name || 'your strategy'}** live on your canvas:\n\n${mutations.join('\n')}\n\n• **Updated Simulation Return**: **${res?.metrics.totalReturn || '+22.5%'}**\n• **Sharpe Ratio**: **${res?.metrics.sharpeRatio || '2.10'}** | **Max Drawdown**: **${res?.metrics.maxDrawdown || '-4.5%'}**\n• **Win Rate**: **${res?.metrics.winRate || '64%'}**\n\nThe changes have been compiled to your Visual Flow Graph, Python CCXT code, and Deep Backtest Studio automatically.`
-
-        addChatMessage({
-          role: 'assistant',
-          content: reply,
-          metadata: {
-            isAi: true,
-            modelUsed: 'AlgoRush Copilot',
-            strategy: updated || undefined,
-            backtestResult: res || undefined,
-            suggestedTweaks: [
-              'Open Deep Backtest Studio',
-              'Backtest with $50k capital',
-              'Deploy to Live / Paper'
-            ]
-          }
-        })
-        return
-      }
-
-      // 5. DEFAULT: Full End-To-End Strategy Synthesis or Conversational AI Response
       await executeFullEndToEndBuild(textToParse)
     } finally {
       setIsLoading(false)

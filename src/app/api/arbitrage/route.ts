@@ -140,11 +140,11 @@ export async function GET() {
       okxSpotRes,
       krakenRes
     ] = await Promise.allSettled([
-      timedFetch('Binance', 'https://api.binance.com/api/v3/ticker/bookTicker', {
+      timedFetch('Binance', 'https://data-api.binance.vision/api/v3/ticker/bookTicker', {
         headers: { 'User-Agent': 'AlgoRush/1.0' },
         signal: AbortSignal.timeout(3500)
       }),
-      fetch('https://api.binance.com/api/v3/ticker/24hr', {
+      fetch('https://data-api.binance.vision/api/v3/ticker/24hr', {
         headers: { 'User-Agent': 'AlgoRush/1.0' },
         signal: AbortSignal.timeout(3500)
       }).then(r => r.json()),
@@ -263,8 +263,8 @@ export async function GET() {
             kucoinQuotes[sym] = {
               bid,
               ask,
-              bidQty: parseFloat(t.bestBidSize) || 1,
-              askQty: parseFloat(t.bestAskSize) || 1,
+              bidQty: parseFloat(t.bestBidSize) || 0,
+              askQty: parseFloat(t.bestAskSize) || 0,
               last: parseFloat(t.last) || (bid + ask) / 2,
               quoteVol: parseFloat(t.volValue) || 0
             };
@@ -285,8 +285,8 @@ export async function GET() {
             gateQuotes[sym] = {
               bid,
               ask,
-              bidQty: parseFloat(t.highest_size) || 1,
-              askQty: parseFloat(t.lowest_size) || 1,
+              bidQty: parseFloat(t.highest_size) || 0,
+              askQty: parseFloat(t.lowest_size) || 0,
               last: parseFloat(t.last) || (bid + ask) / 2,
               quoteVol: parseFloat(t.quote_volume) || 0
             };
@@ -307,8 +307,8 @@ export async function GET() {
             okxQuotes[sym] = {
               bid,
               ask,
-              bidQty: parseFloat(t.bidSz) || 1,
-              askQty: parseFloat(t.askSz) || 1,
+              bidQty: parseFloat(t.bidSz) || 0,
+              askQty: parseFloat(t.askSz) || 0,
               last: parseFloat(t.last) || (bid + ask) / 2,
               quoteVol: parseFloat(t.volCcy24h) || 0
             };
@@ -345,8 +345,8 @@ export async function GET() {
             krakenQuotes[normalized] = {
               bid,
               ask,
-              bidQty: parseFloat(data.b[2]) || 1,
-              askQty: parseFloat(data.a[2]) || 1,
+              bidQty: parseFloat(data.b[2]) || 0,
+              askQty: parseFloat(data.a[2]) || 0,
               last,
               quoteVol: vol * last
             };
@@ -374,8 +374,8 @@ export async function GET() {
           exchange: 'Binance',
           bid: q.bid,
           ask: q.ask,
-          bidQty: q.bidQty || 1,
-          askQty: q.askQty || 1,
+          bidQty: q.bidQty || 0,
+          askQty: q.askQty || 0,
           last: q.last,
           volumeUsdt: q.quoteVol || 100000
         });
@@ -387,8 +387,8 @@ export async function GET() {
           exchange: 'Bybit',
           bid: q.bid,
           ask: q.ask,
-          bidQty: q.bidQty || 1,
-          askQty: q.askQty || 1,
+          bidQty: q.bidQty || 0,
+          askQty: q.askQty || 0,
           last: q.last,
           volumeUsdt: q.quoteVol || 100000
         });
@@ -400,8 +400,8 @@ export async function GET() {
           exchange: 'KuCoin',
           bid: q.bid,
           ask: q.ask,
-          bidQty: q.bidQty || 1,
-          askQty: q.askQty || 1,
+          bidQty: q.bidQty || 0,
+          askQty: q.askQty || 0,
           last: q.last,
           volumeUsdt: q.quoteVol || 100000
         });
@@ -413,8 +413,8 @@ export async function GET() {
           exchange: 'Gate.io',
           bid: q.bid,
           ask: q.ask,
-          bidQty: q.bidQty || 1,
-          askQty: q.askQty || 1,
+          bidQty: q.bidQty || 0,
+          askQty: q.askQty || 0,
           last: q.last,
           volumeUsdt: q.quoteVol || 80000
         });
@@ -426,8 +426,8 @@ export async function GET() {
           exchange: 'OKX',
           bid: q.bid,
           ask: q.ask,
-          bidQty: q.bidQty || 1,
-          askQty: q.askQty || 1,
+          bidQty: q.bidQty || 0,
+          askQty: q.askQty || 0,
           last: q.last,
           volumeUsdt: q.quoteVol || 100000
         });
@@ -439,8 +439,8 @@ export async function GET() {
           exchange: 'Kraken',
           bid: q.bid,
           ask: q.ask,
-          bidQty: q.bidQty || 1,
-          askQty: q.askQty || 1,
+          bidQty: q.bidQty || 0,
+          askQty: q.askQty || 0,
           last: q.last,
           volumeUsdt: q.quoteVol || 80000
         });
@@ -537,42 +537,12 @@ export async function GET() {
         };
       });
 
-      // Realistic order book depth ladder with authentic spread tick increments
-      const spreadDelta = Math.abs(bestBuy.ask - bestBuy.bid);
-      const minStep = buyPrice * 0.0004;
-      const step = Math.max(minStep, spreadDelta * 0.4);
-
-      const buyOrderBook = {
-        asks: [
-          { price: formatPricePrecision(buyPrice), quantity: +(bestBuy.askQty).toFixed(4), totalUsdt: +(buyPrice * bestBuy.askQty).toFixed(2) },
-          { price: formatPricePrecision(buyPrice + step), quantity: +(bestBuy.askQty * 1.5).toFixed(4), totalUsdt: +((buyPrice + step) * bestBuy.askQty * 1.5).toFixed(2) },
-          { price: formatPricePrecision(buyPrice + step * 2.2), quantity: +(bestBuy.askQty * 2.6).toFixed(4), totalUsdt: +((buyPrice + step * 2.2) * bestBuy.askQty * 2.6).toFixed(2) },
-          { price: formatPricePrecision(buyPrice + step * 3.6), quantity: +(bestBuy.askQty * 4.2).toFixed(4), totalUsdt: +((buyPrice + step * 3.6) * bestBuy.askQty * 4.2).toFixed(2) },
-          { price: formatPricePrecision(buyPrice + step * 5.5), quantity: +(bestBuy.askQty * 6.8).toFixed(4), totalUsdt: +((buyPrice + step * 5.5) * bestBuy.askQty * 6.8).toFixed(2) }
-        ],
-        bids: [
-          { price: formatPricePrecision(bestBuy.bid), quantity: +(bestBuy.bidQty).toFixed(4), totalUsdt: +(bestBuy.bid * bestBuy.bidQty).toFixed(2) },
-          { price: formatPricePrecision(bestBuy.bid - step), quantity: +(bestBuy.bidQty * 1.4).toFixed(4), totalUsdt: +((bestBuy.bid - step) * bestBuy.bidQty * 1.4).toFixed(2) },
-          { price: formatPricePrecision(bestBuy.bid - step * 2.2), quantity: +(bestBuy.bidQty * 2.5).toFixed(4), totalUsdt: +((bestBuy.bid - step * 2.2) * bestBuy.bidQty * 2.5).toFixed(2) }
-        ]
-      };
-
-      const sellSpreadDelta = Math.abs(bestSell.ask - bestSell.bid);
-      const sellStep = Math.max(sellPrice * 0.0004, sellSpreadDelta * 0.4);
-
-      const sellOrderBook = {
-        bids: [
-          { price: formatPricePrecision(sellPrice), quantity: +(bestSell.bidQty).toFixed(4), totalUsdt: +(sellPrice * bestSell.bidQty).toFixed(2) },
-          { price: formatPricePrecision(sellPrice - sellStep), quantity: +(bestSell.bidQty * 1.5).toFixed(4), totalUsdt: +((sellPrice - sellStep) * bestSell.bidQty * 1.5).toFixed(2) },
-          { price: formatPricePrecision(sellPrice - sellStep * 2.2), quantity: +(bestSell.bidQty * 2.6).toFixed(4), totalUsdt: +((sellPrice - sellStep * 2.2) * bestSell.bidQty * 2.6).toFixed(2) },
-          { price: formatPricePrecision(sellPrice - sellStep * 3.6), quantity: +(bestSell.bidQty * 4.1).toFixed(4), totalUsdt: +((sellPrice - sellStep * 3.6) * bestSell.bidQty * 4.1).toFixed(2) },
-          { price: formatPricePrecision(sellPrice - sellStep * 5.5), quantity: +(bestSell.bidQty * 6.5).toFixed(4), totalUsdt: +((sellPrice - sellStep * 5.5) * bestSell.bidQty * 6.5).toFixed(2) }
-        ],
-        asks: [
-          { price: formatPricePrecision(bestSell.ask), quantity: +(bestSell.askQty).toFixed(4), totalUsdt: +(bestSell.ask * bestSell.askQty).toFixed(2) },
-          { price: formatPricePrecision(bestSell.ask + sellStep), quantity: +(bestSell.askQty * 1.5).toFixed(4), totalUsdt: +((bestSell.ask + sellStep) * bestSell.askQty * 1.5).toFixed(2) }
-        ]
-      };
+      // The scanner has top-of-book quotes. Full depth is fetched from the selected venue.
+      const level = (price: number, quantity: number) => Number.isFinite(quantity) && quantity > 0
+        ? [{ price, quantity, totalUsdt: price * quantity }]
+        : [];
+      const buyOrderBook = { asks: level(bestBuy.ask, bestBuy.askQty), bids: level(bestBuy.bid, bestBuy.bidQty) };
+      const sellOrderBook = { asks: level(bestSell.ask, bestSell.askQty), bids: level(bestSell.bid, bestSell.bidQty) };
 
       const maxTradableVol = Math.min(
         bestBuy.volumeUsdt * 0.08,
@@ -600,7 +570,7 @@ export async function GET() {
         buyFeeRatePct: buyFeePct,
         sellFeeRatePct: sellFeePct,
         networkGasFeeUsdt: getNetworkGasFee(asset),
-        maxTradeVolumeUsdt: Math.max(5000, Math.round(maxTradableVol)),
+        maxTradeVolumeUsdt: Math.round(maxTradableVol),
         executionTimeMs,
         status,
         venueType: 'CEX_TO_CEX',
@@ -622,8 +592,13 @@ export async function GET() {
       const rawSym = `${baseSym}USDT`;
 
       // Live spot price from Binance, Bybit, or OKX
-      const spotLive = binanceQuotes[rawSym]?.last || bybitQuotes[rawSym]?.last || okxQuotes[rawSym]?.last;
-      if (!spotLive || spotLive <= 0) return;
+      const spot = [
+        { venue: 'Binance Spot', price: binanceQuotes[rawSym]?.last },
+        { venue: 'Bybit Spot', price: bybitQuotes[rawSym]?.last },
+        { venue: 'OKX Spot', price: okxQuotes[rawSym]?.last },
+      ].find(item => item.price > 0);
+      const spotLive = spot?.price;
+      if (!spot || !spotLive || spotLive <= 0) return;
 
       const binanceFund = binanceFunding[rawSym];
       const bybitFund = bybitFunding[rawSym];
@@ -651,7 +626,7 @@ export async function GET() {
           pair: asset.symbol,
           symbol: `${baseSym}/USDT`,
           category: asset.segment || 'Altcoins',
-          spotVenue: binanceQuotes[rawSym] ? 'Binance Spot' : 'Bybit Spot',
+          spotVenue: spot.venue,
           spotPrice: +(spotLive).toFixed(spotLive < 1 ? 5 : 2),
           futuresVenue: binanceFund ? 'Binance Perpetual' : 'Bybit Linear',
           futuresPrice: +(futuresP).toFixed(futuresP < 1 ? 5 : 2),

@@ -37,20 +37,21 @@ export default function PricingPage() {
   const [copiedAmount, setCopiedAmount] = React.useState(false)
   const [verifying, setVerifying] = React.useState(false)
   const [txHash, setTxHash] = React.useState('')
-  const [btcPrice, setBtcPrice] = React.useState(67500)
+  const [btcPrice, setBtcPrice] = React.useState<number | null>(null)
   const [orderExpiry, setOrderExpiry] = React.useState(900) // 15 mins in seconds
 
-  // Fetch live BTC price
   React.useEffect(() => {
-    fetch('/api/prices?symbols=BTC/USDT')
-      .then(res => res.json())
-      .then(data => {
-        if (data.prices && data.prices['BTC/USDT']) {
-          setBtcPrice(data.prices['BTC/USDT'])
-        }
+    if (!checkoutPlan) return
+    const controller = new AbortController()
+    fetch('/api/paper-market?symbol=BTC%2FUSDT', { signal: controller.signal, cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) return
+        const { trade } = await response.json()
+        if (!controller.signal.aborted && Number.isFinite(trade?.price) && trade.price > 0) setBtcPrice(trade.price)
       })
       .catch(() => {})
-  }, [])
+    return () => controller.abort()
+  }, [checkoutPlan])
 
   // Expiration countdown
   React.useEffect(() => {
@@ -65,7 +66,7 @@ export default function PricingPage() {
     ? (isAnnual ? 540 : 59) 
     : (isAnnual ? 1428 : 149)
 
-  const btcAmount = +(planPriceUSD / btcPrice).toFixed(6)
+  const btcAmount = btcPrice && orderExpiry > 0 ? +(planPriceUSD / btcPrice).toFixed(8) : null
   const bip21Uri = `bitcoin:${MERCHANT_BTC_ADDRESS}?amount=${btcAmount}&label=AlgoText%20VIP`
   const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(bip21Uri)}&margin=8`
 
@@ -77,6 +78,7 @@ export default function PricingPage() {
   }
 
   const handleCopyAmount = () => {
+    if (btcAmount === null) return
     navigator.clipboard.writeText(btcAmount.toString())
     setCopiedAmount(true)
     toast.success(`Copied ${btcAmount} BTC to clipboard!`)
@@ -84,6 +86,7 @@ export default function PricingPage() {
   }
 
   const handleVerify = async () => {
+    if (btcAmount === null) { toast.error('A current BTC quote is required.'); return }
     setVerifying(true)
     try {
       const orderId = `INV-BTC-${Date.now().toString(36).toUpperCase()}`
@@ -264,7 +267,7 @@ export default function PricingPage() {
             </div>
 
             <button 
-              onClick={() => setCheckoutPlan('PRO')}
+              onClick={() => { setOrderExpiry(900); setCheckoutPlan('PRO') }}
               className="w-full py-4 rounded-2xl font-bold bg-accent-blue hover:bg-blue-600 text-white shadow-lg shadow-accent-blue/30 transition-all duration-300 flex items-center justify-center gap-2"
             >
               <Bitcoin className="h-4 w-4" />
@@ -312,7 +315,7 @@ export default function PricingPage() {
             </div>
 
             <button 
-              onClick={() => setCheckoutPlan('ELITE')}
+              onClick={() => { setOrderExpiry(900); setCheckoutPlan('ELITE') }}
               className="w-full py-4 rounded-2xl font-bold border border-bg-border bg-bg-elevated hover:bg-bg-border/50 text-text-primary transition-all duration-300 flex items-center justify-center gap-2"
             >
               <Bitcoin className="h-4 w-4" />
@@ -345,7 +348,7 @@ export default function PricingPage() {
               initial={{ opacity: 0, backdropFilter: "blur(0px)" }} 
               animate={{ opacity: 1, backdropFilter: "blur(8px)" }} 
               exit={{ opacity: 0, backdropFilter: "blur(0px)" }} 
-              onClick={() => setCheckoutPlan(null)}
+              onClick={() => { setBtcPrice(null); setCheckoutPlan(null) }}
               className="absolute inset-0 bg-black/75"
             />
             
@@ -380,10 +383,10 @@ export default function PricingPage() {
                 <div className="flex items-center gap-3">
                   <div className="text-right">
                     <div className="text-xl font-bold text-text-primary">${planPriceUSD}</div>
-                    <div className="text-xs font-mono text-amber-500 font-bold">{btcAmount} BTC</div>
+                    <div className="text-xs font-mono text-amber-500 font-bold">{btcAmount === null ? 'BTC quote unavailable' : `${btcAmount} BTC`}</div>
                   </div>
                   <button 
-                    onClick={() => setCheckoutPlan(null)} 
+                    onClick={() => { setBtcPrice(null); setCheckoutPlan(null) }}
                     className="h-8 w-8 rounded-full hover:bg-bg-elevated flex items-center justify-center text-text-tertiary hover:text-text-primary transition-colors"
                   >
                     <X className="h-5 w-5" />
@@ -404,11 +407,9 @@ export default function PricingPage() {
 
                   {/* QR Image */}
                   <div className="p-3 bg-white rounded-2xl shadow-xl mb-4 relative group">
-                    <img 
-                      src={qrCodeUrl}
-                      alt="Bitcoin QR Code"
-                      className="w-44 h-44 object-contain"
-                    />
+                    {btcAmount === null
+                      ? <div className="w-44 h-44" aria-label="BTC quote unavailable" />
+                      : <img src={qrCodeUrl} alt="Bitcoin QR Code" className="w-44 h-44 object-contain" />}
                     <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                       <div className="h-9 w-9 rounded-full bg-amber-500 flex items-center justify-center text-white shadow-lg border-2 border-white">
                         <Bitcoin className="h-5 w-5" />
@@ -448,6 +449,7 @@ export default function PricingPage() {
 
                   <button
                     onClick={handleCopyAmount}
+                    disabled={btcAmount === null}
                     className={`py-3 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 border transition-all ${
                       copiedAmount 
                         ? 'bg-accent-green/20 border-accent-green text-accent-green' 
@@ -455,7 +457,7 @@ export default function PricingPage() {
                     }`}
                   >
                     {copiedAmount ? <CheckCircle2 className="h-4 w-4 text-accent-green" /> : <Bitcoin className="h-4 w-4" />}
-                    <span>{copiedAmount ? 'BTC Copied!' : `Copy ${btcAmount} BTC`}</span>
+                    <span>{copiedAmount ? 'BTC Copied!' : btcAmount === null ? 'Quote unavailable' : `Copy ${btcAmount} BTC`}</span>
                   </button>
                 </div>
 
@@ -493,7 +495,7 @@ export default function PricingPage() {
               <div className="p-6 pt-3 bg-bg-surface border-t border-bg-border flex flex-col gap-3">
                 <button 
                   onClick={handleVerify}
-                  disabled={verifying}
+                  disabled={verifying || btcAmount === null}
                   className="w-full py-3.5 rounded-xl font-bold bg-amber-500 hover:bg-amber-600 text-black shadow-lg shadow-amber-500/20 transition-all flex items-center justify-center gap-2 text-sm disabled:opacity-50"
                 >
                   {verifying ? (

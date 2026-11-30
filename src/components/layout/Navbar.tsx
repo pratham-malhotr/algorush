@@ -24,11 +24,15 @@ export function Navbar() {
   const pathname = usePathname()
   const [isMobileMenuOpen, setIsMobileMenuOpen] = React.useState(false)
   const [mounted, setMounted] = React.useState(false)
-  const { getActiveAccount, setIsConnectModalOpen } = useExchangeStore()
+  const { getActiveAccount, setIsConnectModalOpen, loadAccounts } = useExchangeStore()
 
   React.useEffect(() => {
     setMounted(true)
-  }, [])
+    void loadAccounts()
+    const refresh = () => void loadAccounts()
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [loadAccounts])
 
   const activeAccount = mounted ? getActiveAccount() : null
 

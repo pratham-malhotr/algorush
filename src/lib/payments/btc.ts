@@ -3,7 +3,7 @@
  * Configured with merchant wallet address: bc1q3wfe3vqqunxm4uktl7upwxxxlltv56v06rk2mm
  */
 
-import { fetchPrice, getFallbackPrice } from '@/lib/prices/binance';
+import { getLatestSpotTrade } from '@/lib/prices/binanceSpot';
 
 export const MERCHANT_BTC_ADDRESS = 'bc1q3wfe3vqqunxm4uktl7upwxxxlltv56v06rk2mm';
 export const PAYMENT_EXPIRY_MINUTES = 15;
@@ -28,10 +28,7 @@ export interface BTCOrder {
  * Calculate required BTC for a given USD amount based on live Binance market price.
  */
 export async function calculateBTCAmount(amountUSD: number): Promise<{ btcAmount: number; btcPrice: number }> {
-  let btcPrice = await fetchPrice('BTC/USDT');
-  if (!btcPrice || btcPrice <= 0) {
-    btcPrice = getFallbackPrice('BTC/USDT');
-  }
+  const { price: btcPrice } = await getLatestSpotTrade('BTC/USDT');
 
   // Calculate BTC with 8 decimal places precision
   const btcAmount = +(amountUSD / btcPrice).toFixed(8);

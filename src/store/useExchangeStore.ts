@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { isConnectableExchange, type ExchangeCredentials, type VerifiedExchangeAccount } from '@/lib/exchanges/connectionTypes'
 
 export type ExchangeId = 
   | 'binance' 
@@ -67,166 +68,106 @@ export type ExchangeId =
   | 'probit'
   | (string & {});
 
-export interface ExchangeCredentials {
-  apiKey: string;
-  apiSecret: string;
-  passphrase?: string;
-  isTestnet: boolean;
-}
-
-export interface ConnectedAccount {
-  id: string;
-  exchangeId: ExchangeId;
-  name: string;
-  status: 'CONNECTED' | 'DISCONNECTED' | 'ERROR' | 'CONNECTING';
-  isTestnet: boolean;
-  credentials?: ExchangeCredentials;
-  balanceUsdt: number;
-  balanceBtc: number;
-  walletAddress?: string;
-  connectedAt: string;
-  pingMs: number;
-  permissions: {
-    canRead: boolean;
-    canTrade: boolean;
-    canFutures: boolean;
-    canWithdraw: boolean; // Should always be false for security
-  };
-}
+export type { ExchangeCredentials } from '@/lib/exchanges/connectionTypes'
+export type ConnectedAccount = VerifiedExchangeAccount
 
 interface ExchangeState {
-  accounts: ConnectedAccount[];
-  activeAccountId: string | null;
-  isConnectModalOpen: boolean;
-  selectedExchangeForModal: ExchangeId | null;
-  
-  // Actions
-  setIsConnectModalOpen: (open: boolean, exchangeId?: ExchangeId) => void;
-  setActiveAccount: (id: string | null) => void;
-  connectExchange: (exchangeId: ExchangeId, name: string, credentials: ExchangeCredentials, walletAddress?: string, keepModalOpen?: boolean) => Promise<boolean>;
-  disconnectExchange: (id: string) => void;
-  getActiveAccount: () => ConnectedAccount | null;
-  testConnection: (id: string) => Promise<boolean>;
+  accounts: ConnectedAccount[]
+  activeAccountId: string | null
+  isConnectModalOpen: boolean
+  selectedExchangeForModal: ExchangeId | null
+  setIsConnectModalOpen: (open: boolean, exchangeId?: ExchangeId) => void
+  setActiveAccount: (id: string | null) => void
+  loadAccounts: () => Promise<void>
+  connectExchange: (exchangeId: ExchangeId, name: string, credentials: ExchangeCredentials, keepModalOpen?: boolean) => Promise<boolean>
+  disconnectExchange: (id: string) => Promise<void>
+  getActiveAccount: () => ConnectedAccount | null
+  testConnection: (id: string) => Promise<boolean>
+}
+
+const endpoint = '/api/exchange-connections'
+let revision = 0
+
+async function requestConnections(method: string, query = '', payload?: object) {
+  const response = await fetch(endpoint + query, {
+    method, cache: 'no-store', signal: AbortSignal.timeout(12_000),
+    ...(payload ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {}),
+  })
+  const data: { error?: string; account?: ConnectedAccount; accounts?: ConnectedAccount[] } = await response.json()
+  return { response, data }
 }
 
 export const useExchangeStore = create<ExchangeState>()(
   persist(
     (set, get) => ({
-      accounts: [
-        {
-          id: 'binance-demo-1',
-          exchangeId: 'binance',
-          name: 'Binance Main Account (Futures)',
-          status: 'CONNECTED',
-          isTestnet: false,
-          credentials: {
-            apiKey: 'vmPU...9kL2',
-            apiSecret: '••••••••••••••••',
-            isTestnet: false,
-          },
-          balanceUsdt: 42850.50,
-          balanceBtc: 0.85,
-          connectedAt: new Date(Date.now() - 86400000 * 3).toISOString(),
-          pingMs: 14,
-          permissions: {
-            canRead: true,
-            canTrade: true,
-            canFutures: true,
-            canWithdraw: false,
-          },
-        },
-        {
-          id: 'lbank-demo-1',
-          exchangeId: 'lbank',
-          name: 'LBank Spot & Futures Pro',
-          status: 'CONNECTED',
-          isTestnet: false,
-          credentials: {
-            apiKey: 'lb_key_9921_x82',
-            apiSecret: '••••••••••••••••',
-            isTestnet: false,
-          },
-          balanceUsdt: 18450.25,
-          balanceBtc: 0.35,
-          connectedAt: new Date(Date.now() - 86400000).toISOString(),
-          pingMs: 18,
-          permissions: {
-            canRead: true,
-            canTrade: true,
-            canFutures: true,
-            canWithdraw: false,
-          },
-        },
-      ],
-      activeAccountId: 'binance-demo-1',
+      accounts: [],
+      activeAccountId: null,
       isConnectModalOpen: false,
       selectedExchangeForModal: null,
-
       setIsConnectModalOpen: (open, exchangeId) =>
-        set({ isConnectModalOpen: open, selectedExchangeForModal: exchangeId || null }),
+        set({ isConnectModalOpen: open, selectedExchangeForModal: exchangeId ?? null }),
+      setActiveAccount: id => set({ activeAccountId: id }),
 
-      setActiveAccount: (id) => set({ activeAccountId: id }),
-
-      connectExchange: async (exchangeId, name, credentials, walletAddress, keepModalOpen) => {
-        await new Promise((resolve) => setTimeout(resolve, 700));
-
-        const newAccount: ConnectedAccount = {
-          id: `${exchangeId}-${Date.now()}`,
-          exchangeId,
-          name: name || `${exchangeId.toUpperCase()} Account`,
-          status: 'CONNECTED',
-          isTestnet: credentials.isTestnet,
-          credentials,
-          walletAddress,
-          balanceUsdt: credentials.isTestnet ? 10000.00 : 38450.75,
-          balanceBtc: 0.65,
-          connectedAt: new Date().toISOString(),
-          pingMs: Math.floor(Math.random() * 8) + 11,
-          permissions: {
-            canRead: true,
-            canTrade: true,
-            canFutures: true,
-            canWithdraw: false,
-          },
-        };
-
-        set((state) => ({
-          accounts: [...state.accounts, newAccount],
-          activeAccountId: newAccount.id,
-          isConnectModalOpen: keepModalOpen ? true : false,
-        }));
-
-        return true;
+      loadAccounts: async () => {
+        const requestVersion = revision
+        try {
+          const { response, data } = await requestConnections('GET')
+          if (response.ok && data.accounts && requestVersion === revision) {
+            const accounts = data.accounts
+            set(state => ({
+              accounts,
+              activeAccountId: accounts.some(account => account.id === state.activeAccountId) ? state.activeAccountId : accounts[0]?.id ?? null,
+            }))
+          }
+        } catch {
+          // Transient failures do not create or replace known connections.
+        }
       },
 
-      disconnectExchange: (id) => {
-        set((state) => {
-          const updated = state.accounts.filter((acc) => acc.id !== id);
-          return {
-            accounts: updated,
-            activeAccountId: state.activeAccountId === id ? (updated[0]?.id || null) : state.activeAccountId,
-          };
-        });
+      connectExchange: async (exchangeId, name, credentials, keepModalOpen) => {
+        if (!isConnectableExchange(exchangeId)) throw new Error('Account verification is unavailable for this exchange.')
+        const { response, data } = await requestConnections('POST', '', { exchangeId, name, credentials })
+        if (!response.ok || !data.account) throw new Error(data.error ?? 'Account verification failed.')
+        const account = data.account
+        revision++
+        set(state => ({
+          accounts: [...state.accounts, account], activeAccountId: account.id, isConnectModalOpen: !!keepModalOpen,
+        }))
+        return true
+      },
+
+      disconnectExchange: async id => {
+        const { response, data } = await requestConnections('DELETE', '?id=' + encodeURIComponent(id))
+        if (!response.ok) throw new Error(data.error ?? 'Could not disconnect the account.')
+        revision++
+        set(state => {
+          const accounts = state.accounts.filter(account => account.id !== id)
+          return { accounts, activeAccountId: state.activeAccountId === id ? accounts[0]?.id ?? null : state.activeAccountId }
+        })
       },
 
       getActiveAccount: () => {
-        const { accounts, activeAccountId } = get();
-        return accounts.find((a) => a.id === activeAccountId) || accounts[0] || null;
+        const { accounts, activeAccountId } = get()
+        return accounts.find(account => account.id === activeAccountId && account.status === 'CONNECTED') ?? null
       },
 
-      testConnection: async (id) => {
-        await new Promise((r) => setTimeout(r, 400));
-        set((state) => ({
-          accounts: state.accounts.map((acc) =>
-            acc.id === id ? { ...acc, pingMs: Math.floor(Math.random() * 18) + 10 } : acc
-          ),
-        }));
-        return true;
+      testConnection: async id => {
+        const { response, data } = await requestConnections('PATCH', '?id=' + encodeURIComponent(id))
+        const account = data.account
+        if (account) {
+          revision++
+          set(state => ({ accounts: state.accounts.map(existing => existing.id === id ? account : existing) }))
+        }
+        if (response.status === 404) await get().loadAccounts()
+        if (!response.ok) throw new Error(data.error ?? 'Could not refresh the connection.')
+        return true
       },
     }),
     {
       name: 'algotext-exchanges',
-      partialize: (state) => ({ accounts: state.accounts, activeAccountId: state.activeAccountId }),
-    }
-  )
-);
+      version: 1,
+      migrate: () => ({ activeAccountId: null }),
+      partialize: state => ({ activeAccountId: state.activeAccountId }),
+    },
+  ),
+)

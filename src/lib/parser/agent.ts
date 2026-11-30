@@ -9,9 +9,10 @@ const ParserResponseSchema = z.object({
   clarificationMessage: z.string().optional().describe('The question to ask the user if the input is ambiguous or missing required fields.'),
 });
 
-export async function parseStrategyDescription(text: string) {
+export async function parseStrategyDescription(text: string, abortSignal?: AbortSignal) {
   const result = await generateObject({
     model: openai('gpt-4o'),
+    abortSignal,
     schema: ParserResponseSchema,
     prompt: `You are an institutional quantitative trading architect for AlgoText. Your job is to convert natural language strategy descriptions into valid, strictly typed StrategyDSL JSON format.
 
