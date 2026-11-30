@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "check:binance-testnet": "node --import tsx scripts/check-binance-testnet.ts",
     "lint": "eslint"
   },
   "dependencies": {

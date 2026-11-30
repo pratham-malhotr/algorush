@@ -1,0 +1,107 @@
+import { randomUUID } from 'node:crypto'
+import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
+import { isConnectableExchange, type VerifiedExchangeAccount } from '@/lib/exchanges/connectionTypes'
+import { isSameOriginExchangeRequest } from '@/lib/exchanges/sameOrigin'
+import { exchangeCookiePrefix, exchangeSessionsConfigured, exchangeSessionTime, openConnection, sealConnection } from '@/lib/exchanges/session'
+import { exchangeVerificationFailure, verifyExchangeAccount } from '@/lib/exchanges/verifyAccount'
+
+const routePath = '/api/exchange-connections'
+const headers = { 'Cache-Control': 'no-store' }
+const cookie = { path: routePath, httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' as const }
+const token = z.string().trim().min(1).max(200).regex(/^[\x21-\x7E]+$/)
+const newConnection = z.object({
+  exchangeId: z.string().refine(isConnectableExchange, 'Account verification is unavailable for this exchange.'),
+  name: z.string().trim().min(1).max(80),
+  credentials: z.object({
+    apiKey: token,
+    apiSecret: token,
+    passphrase: z.string().trim().max(160).regex(/^[\x20-\x7E]*$/).optional(),
+    keyVersion: z.enum(['2', '3']).optional(),
+    okxRegion: z.enum(['global', 'us-au', 'eea']).optional(),
+    isTestnet: z.boolean(),
+  }),
+})
+
+function response(body: object, status = 200) {
+  return NextResponse.json(body, { headers, status })
+}
+
+function connections(request: NextRequest) {
+  return request.cookies.getAll().flatMap(({ name, value }) => {
+    if (!name.startsWith(exchangeCookiePrefix)) return []
+    const session = openConnection(name, value)
+    return session ? [session.account] : []
+  })
+}
+
+export function GET(request: NextRequest) {
+  return response({ accounts: connections(request) })
+}
+
+export async function POST(request: NextRequest) {
+  if (!isSameOriginExchangeRequest(request)) return response({ error: 'Open the connection form from AlgoText.' }, 403)
+  if (!exchangeSessionsConfigured()) return response({ error: 'Exchange session storage is unavailable on this deployment.' }, 503)
+  const parsed = newConnection.safeParse(await request.json().catch(() => null))
+  if (!parsed.success) return response({ error: 'Enter valid credentials for a supported exchange.' }, 400)
+  if (connections(request).length >= 6) return response({ error: 'Disconnect an existing account before adding another.' }, 409)
+
+  const { exchangeId, name, credentials } = parsed.data
+  if (!isConnectableExchange(exchangeId)) return response({ error: 'Unsupported exchange.' }, 400)
+  try {
+    const verified = await verifyExchangeAccount(exchangeId, credentials, request.signal)
+    const now = new Date().toISOString()
+    const account: VerifiedExchangeAccount = {
+      id: randomUUID(), exchangeId, name, isTestnet: credentials.isTestnet, status: 'CONNECTED',
+      ...verified, connectedAt: now, verifiedAt: now,
+      permissions: { canRead: true, canTrade: false, canFutures: false, canWithdraw: false },
+    }
+    const result = response({ account }, 201)
+    const nameOnWire = exchangeCookiePrefix + account.id
+    result.cookies.set(nameOnWire, sealConnection(nameOnWire, {
+      credentials, account, expiresAt: Date.now() + exchangeSessionTime,
+    }), cookie)
+    return result
+  } catch (error) {
+    const failure = exchangeVerificationFailure(error)
+    return response({ error: failure.error }, failure.status)
+  }
+}
+
+function accountId(request: NextRequest) {
+  const id = z.uuid().safeParse(request.nextUrl.searchParams.get('id'))
+  return id.success ? exchangeCookiePrefix + id.data : undefined
+}
+
+export async function PATCH(request: NextRequest) {
+  if (!isSameOriginExchangeRequest(request)) return response({ error: 'Open the connection form from AlgoText.' }, 403)
+  const name = accountId(request)
+  const existing = name ? request.cookies.get(name) : undefined
+  const session = existing && openConnection(existing.name, existing.value)
+  if (!session || !name) return response({ error: 'The account session expired. Connect it again.' }, 404)
+
+  try {
+    const verified = await verifyExchangeAccount(session.account.exchangeId, session.credentials, request.signal)
+    const account: VerifiedExchangeAccount = { ...session.account, ...verified, status: 'CONNECTED', verifiedAt: new Date().toISOString(), permissions: { ...session.account.permissions, canRead: true } }
+    const result = response({ account })
+    result.cookies.set(name, sealConnection(name, { ...session, account }), cookie)
+    return result
+  } catch (error) {
+    const failure = exchangeVerificationFailure(error)
+    const account: VerifiedExchangeAccount = {
+      ...session.account, status: 'ERROR', permissions: { ...session.account.permissions, canRead: false },
+    }
+    const result = response({ error: failure.error, account }, failure.status)
+    result.cookies.set(name, sealConnection(name, { ...session, account }), cookie)
+    return result
+  }
+}
+
+export function DELETE(request: NextRequest) {
+  if (!isSameOriginExchangeRequest(request)) return response({ error: 'Open the connection form from AlgoText.' }, 403)
+  const name = accountId(request)
+  if (!name) return response({ error: 'Invalid connection ID.' }, 400)
+  const result = response({ success: true })
+  result.cookies.set(name, '', { ...cookie, maxAge: 0 })
+  return result
+}
