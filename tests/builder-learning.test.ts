@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { builderLearningHints, getBuilderLearningStorage, learnBuilderLessons, readBuilderLearning } from '../src/lib/builder/learning'
+import { builderLearningHints, getBuilderLearningStorage, learnBuilderLessons, learnBuilderOutcome, readBuilderLearning } from '../src/lib/builder/learning'
 import { intervalMs } from '../src/lib/paper/market'
 import type { StrategyDSL, Timeframe } from '../src/lib/types/strategy'
 import { useBuilderStore } from '../src/store/useBuilderStore'
@@ -124,7 +124,13 @@ test('repeat builder requests reuse typed lessons and filled breakout periods, p
   assert.equal(await builder.executeFullEndToEndBuild('Run a breakout draft with no entry matches'), true)
   assert.equal(useBuilderStore.getState().backtestResult?.trades.length, 0)
   assert.equal(await builder.executeFullEndToEndBuild('Build a 20-bar breakout'), true)
-  assert.ok(useBuilderStore.getState().backtestResult?.trades.length)
+  const { backtestResult: result, backtestHistory: history } = useBuilderStore.getState()
+  assert.ok(result?.trades.length)
+  assert.ok(history)
+  const intrabar = breakout(20)
+  intrabar.entryConditions[0].left.source = 'high'
+  const empty = readBuilderLearning(undefined)
+  assert.equal(learnBuilderOutcome(empty, intrabar, { ...result, history }), empty)
   assert.equal(await builder.executeFullEndToEndBuild('Change the Donchian period to 35'), true)
   assert.ok(useBuilderStore.getState().backtestResult?.trades.length)
   assert.equal(await builder.executeFullEndToEndBuild('Generate another draft with a 50-bar breakout'), true)

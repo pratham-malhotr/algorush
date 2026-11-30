@@ -91,8 +91,11 @@ function directionalBreakout(strategy?: StrategyDSL | null): BreakoutPattern | u
   const periods = new Set(strategy.entryConditions.flatMap(rule => {
     const right = rule.right
     if (rule.left.type !== 'PRICE' || (rule.left.timeframe ?? timeframe) !== timeframe ||
+        (rule.left.source ?? 'close') !== 'close' || (rule.left.offset ?? 0) !== 0 ||
+        (rule.left.parameters?.factor ?? 1) !== 1 ||
         rule.comparator !== `CROSSES_${direction}` || typeof right !== 'object' ||
-        right.type !== indicator || (right.timeframe ?? timeframe) !== timeframe || !isPeriod(right.parameters?.period)) return []
+        right.type !== indicator || (right.timeframe ?? timeframe) !== timeframe || (right.offset ?? 0) !== 0 ||
+        (right.parameters?.factor ?? 1) !== 1 || !isPeriod(right.parameters?.period)) return []
     return [right.parameters.period]
   }))
   if (periods.size !== 1) return
@@ -103,7 +106,7 @@ function directionalBreakout(strategy?: StrategyDSL | null): BreakoutPattern | u
 function requestedCorrection(text: string, breakoutPeriod: number): boolean {
   if (!/\b(?:change|update|adjust|set|replace|switch|instead)\b/i.test(text)) return false
   const periodBefore = /\b(\d{1,3})\s*[- ]?\s*(?:bar|period)s?\s+(?:donchian|breakout)\b/gi
-  const periodAfter = /\b(?:donchian(?:\s+(?:high|low|channel))?|breakout)(?:\s+(?:lookback|period|length))?\s*(?:to\s*|=\s*|\(\s*)(\d{1,3})\b/gi
+  const periodAfter = /\b(?:donchian(?:\s+(?:high|low|channel))?|breakout)(?:\s+(?:lookback|period|length))?\s*(?:(?:to|with)\s+|=\s*|\(\s*)(\d{1,3})\b(?!\s*%)/gi
   return [...text.matchAll(periodBefore), ...text.matchAll(periodAfter)]
     .some(match => Number(match[1]) === breakoutPeriod)
 }
