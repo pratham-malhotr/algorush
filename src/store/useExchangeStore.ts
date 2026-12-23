@@ -91,12 +91,16 @@ const endpoint = '/api/exchange-connections'
 let revision = 0
 
 async function requestConnections(method: string, query = '', payload?: object) {
-  const response = await fetch(endpoint + query, {
-    method, cache: 'no-store', signal: AbortSignal.timeout(12_000),
-    ...(payload ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {}),
-  })
-  const data: { error?: string; account?: ConnectedAccount; accounts?: ConnectedAccount[] } = await response.json()
-  return { response, data }
+  try {
+    const response = await fetch(endpoint + query, {
+      method, cache: 'no-store', signal: AbortSignal.timeout(12_000),
+      ...(payload ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {}),
+    })
+    const data: { error?: string; account?: ConnectedAccount; accounts?: ConnectedAccount[] } = await response.json()
+    return { response, data }
+  } catch {
+    throw new Error('AlgoText could not be reached. Check your internet connection and try again.')
+  }
 }
 
 export const useExchangeStore = create<ExchangeState>()(

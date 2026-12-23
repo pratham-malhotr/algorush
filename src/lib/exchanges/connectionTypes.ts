@@ -5,6 +5,10 @@ export const exchangeConnectors = {
   lbank: { name: 'LBank', testnet: false, passphrase: false },
   bybit: { name: 'Bybit', testnet: true, passphrase: false },
   gateio: { name: 'Gate.io', testnet: false, passphrase: false },
+  bitget: { name: 'Bitget', testnet: false, passphrase: true },
+  mexc: { name: 'MEXC', testnet: false, passphrase: false },
+  kraken: { name: 'Kraken', testnet: false, passphrase: false },
+  bingx: { name: 'BingX', testnet: false, passphrase: false },
 } as const
 
 export type ConnectableExchange = keyof typeof exchangeConnectors

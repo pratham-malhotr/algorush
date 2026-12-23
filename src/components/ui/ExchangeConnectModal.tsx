@@ -357,7 +357,7 @@ export function ExchangeConnectModal() {
               </h2>
               <p className="text-[12px] text-text-secondary mt-0.5">
                 {tab === "connect" 
-                  ? `Connect ${currentExchangeMeta.name} via API keys or 1-Click Fast App Sync to execute automated strategies on Localhost:3000.`
+                  ? `Connect ${currentExchangeMeta.name} with a read-only API key to verify your account and see your balance.`
                   : "View, switch, or remove verified exchange accounts."}
               </p>
             </div>

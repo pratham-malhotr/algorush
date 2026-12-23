@@ -134,35 +134,119 @@ export function buildSignedAccountCheck(exchange: ConnectableExchange, credentia
         balances: data => readBalances(data, 'currency', 'available'),
       }
     }
+    case 'bitget': {
+      const path = '/api/v2/spot/account/assets'
+      return {
+        url: 'https://api.bitget.com' + path,
+        options: { headers: {
+          'ACCESS-KEY': apiKey,
+          'ACCESS-SIGN': sha256(apiSecret, timestamp + 'GET' + path, 'base64'),
+          'ACCESS-TIMESTAMP': timestamp,
+          'ACCESS-PASSPHRASE': passphrase!,
+          'Content-Type': 'application/json',
+          locale: 'en-US',
+        } },
+        balances: data => object(data).code === '00000' ? readBalances(object(data).data, 'coin', 'available') : undefined,
+      }
+    }
+    case 'mexc': {
+      const query = new URLSearchParams({ timestamp, recvWindow: '5000' })
+      return {
+        url: `https://api.mexc.com/api/v3/account?${signBinanceSpot(query, apiSecret)}`,
+        options: { headers: { 'X-MEXC-APIKEY': apiKey, 'Content-Type': 'application/json' } },
+        balances: data => readBalances(object(data).balances, 'asset', 'free'),
+      }
+    }
+    case 'kraken': {
+      const path = '/0/private/Balance'
+      const body = new URLSearchParams({ nonce: timestamp }).toString()
+      const digest = createHash('sha256').update(timestamp + body).digest()
+      const sign = createHmac('sha512', Buffer.from(apiSecret, 'base64')).update(Buffer.concat([Buffer.from(path), digest])).digest('base64')
+      return {
+        url: 'https://api.kraken.com' + path,
+        options: { method: 'POST', headers: { 'API-Key': apiKey, 'API-Sign': sign, 'Content-Type': 'application/x-www-form-urlencoded' }, body },
+        balances: data => {
+          const { error, result } = object(data)
+          if (!Array.isArray(error) || error.length || !result) return
+          // Kraken calls Bitcoin XXBT or XBT.
+          return readBalances(Object.entries(object(result)).map(([asset, amount]) => ({ asset: /^X?XBT$/.test(asset) ? 'BTC' : asset, amount })), 'asset', 'amount')
+        },
+      }
+    }
+    case 'bingx': {
+      const query = new URLSearchParams({ recvWindow: '5000', timestamp })
+      return {
+        url: `https://open-api.bingx.com/openApi/spot/v1/account/balance?${signBinanceSpot(query, apiSecret)}`,
+        options: { headers: { 'X-BX-APIKEY': apiKey } },
+        balances: data => object(data).code === 0 ? readBalances(object(object(data).data).balances, 'asset', 'free') : undefined,
+      }
+    }
   }
 }
 
-export async function verifyExchangeAccount(exchange: ConnectableExchange, credentials: ExchangeCredentials, signal?: AbortSignal) {
-  const check = buildSignedAccountCheck(exchange, credentials)
-  const name = exchangeConnectors[exchange].name
-  const start = performance.now()
-  let response: Response
-  try {
-    const timeout = AbortSignal.timeout(8_000)
-    response = await fetch(check.url, {
-      ...check.options, cache: 'no-store', redirect: 'error',
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    })
-  } catch {
-    throw new VerificationError(`${name} could not be reached. Try again shortly.`, 503)
-  }
-  if ([429, 418].includes(response.status)) throw new VerificationError(`${name} is rate-limiting requests. Try again shortly.`, 429)
-  if (response.status === 451) throw new VerificationError(`${name} is unavailable from the AlgoText server location.`, 503)
-  if (response.status >= 500) throw new VerificationError(`${name} is currently unavailable.`, 503)
+type Reason = 'key' | 'secret' | 'passphrase' | 'address' | 'permission'
 
-  const data: unknown = await response.json().catch(() => null)
-  const balances = response.ok ? check.balances(data) : undefined
-  if (!balances) {
-    // Upstream error messages may contain sensitive request details.
-    throw new VerificationError(`${name} did not authorize the account check. Check the API key and secret, network, read permission, and server IP allowlist.`)
+// Codes each exchange documents. Its own message is never shown, because it may repeat request details.
+const reasons: Record<string, Reason> = {
+  'binance:-2014': 'key', 'binance:-1022': 'secret',
+  'mexc:10072': 'key', 'mexc:700002': 'secret', 'mexc:700006': 'address', 'mexc:700007': 'permission',
+  'kucoin:400003': 'key', 'kucoin:400004': 'passphrase', 'kucoin:400005': 'secret', 'kucoin:400006': 'address', 'kucoin:400007': 'permission',
+  'okx:50111': 'key', 'okx:50119': 'key', 'okx:50113': 'secret', 'okx:50105': 'passphrase', 'okx:50110': 'address',
+  'bybit:10003': 'key', 'bybit:10004': 'secret', 'bybit:10005': 'permission', 'bybit:10010': 'address',
+  'gateio:INVALID_KEY': 'key', 'gateio:INVALID_SIGNATURE': 'secret',
+  'bitget:40006': 'key', 'bitget:40037': 'key', 'bitget:40009': 'secret', 'bitget:40012': 'passphrase', 'bitget:40014': 'permission', 'bitget:40018': 'address',
+  'kraken:EAPI:Invalid key': 'key', 'kraken:EAPI:Invalid signature': 'secret', 'kraken:EGeneral:Permission denied': 'permission',
+  'bingx:100413': 'key', 'bingx:100001': 'secret', 'bingx:100419': 'address', 'bingx:100004': 'permission',
+  'lbank:10005': 'key',
+}
+const advice: Record<Reason, string> = {
+  key: 'does not recognize this API key. Copy it again, and check that you chose the right network or region.',
+  secret: 'did not accept the API secret. Copy it again, or create a new key if you no longer have the secret.',
+  passphrase: 'did not accept the passphrase. Enter the one you set when you created this API key.',
+  address: 'only allows this key from certain IP addresses. Remove the IP restriction or use a key without one.',
+  permission: 'says this key cannot read your account. Turn on read permission for it.',
+}
+
+function refusal(exchange: ConnectableExchange, data: unknown) {
+  const name = exchangeConnectors[exchange].name
+  const { code, retCode, error_code, label, error } = object(data)
+  const reason = reasons[`${exchange}:${Array.isArray(error) ? error[0] : retCode ?? error_code ?? code ?? label}`]
+  return new VerificationError(reason ? `${name} ${advice[reason]}`
+    : `${name} did not authorize the account check. Check the API key and secret, network, read permission, and server IP allowlist.`)
+}
+
+export async function verifyExchangeAccount(exchange: ConnectableExchange, credentials: ExchangeCredentials, signal?: AbortSignal) {
+  const name = exchangeConnectors[exchange].name
+  const timeout = AbortSignal.timeout(8_000)
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout
+
+  async function attempt(now: number) {
+    const check = buildSignedAccountCheck(exchange, credentials, now)
+    const start = performance.now()
+    let response: Response
+    try {
+      response = await fetch(check.url, { ...check.options, cache: 'no-store', redirect: 'error', signal: deadline })
+    } catch {
+      throw new VerificationError(`${name} could not be reached. Try again shortly.`, 503)
+    }
+    if ([429, 418].includes(response.status)) throw new VerificationError(`${name} is rate-limiting requests. Try again shortly.`, 429)
+    if (response.status === 451) throw new VerificationError(`${name} is unavailable from the AlgoText server location.`, 503)
+    if (response.status >= 500) throw new VerificationError(`${name} is currently unavailable.`, 503)
+    const data: unknown = await response.json().catch(() => null)
+    return {
+      data, balances: response.ok ? check.balances(data) : undefined,
+      exchangeTime: Date.parse(response.headers.get('date') ?? ''), pingMs: Math.max(1, Math.round(performance.now() - start)),
+    }
   }
+
+  let result = await attempt(Date.now())
+  // Exchanges refuse a signature whose time is off by about a second, so a wrong clock here must not fail a valid key.
+  // Kraken is left out: it only needs a number that keeps rising.
+  if (exchange !== 'kraken' && !result.balances && Math.abs(result.exchangeTime - Date.now()) > 1_500) result = await attempt(result.exchangeTime)
+  const { balances, data, pingMs } = result
+  if (!balances) throw refusal(exchange, data)
   const balance = (asset: string) => balances.filter(row => row.asset === asset).reduce((total, row) => total + row.amount, 0)
-  return { balanceUsdt: balance('USDT'), balanceBtc: balance('BTC'), pingMs: Math.max(1, Math.round(performance.now() - start)) }
+  return { balanceUsdt: balance('USDT'), balanceBtc: balance('BTC'), pingMs }
 }
 
 export function exchangeVerificationFailure(error: unknown) {

@@ -9,6 +9,7 @@ import { GET as killSwitchState, POST as killSwitch } from '../src/app/api/kill-
 import { GET as me } from '../src/app/api/me/route'
 import { DELETE as remove, GET as read, PUT as update } from '../src/app/api/strategies/[id]/route'
 import { GET as list, POST as create } from '../src/app/api/strategies/route'
+import { exchangeCookiePrefix, sealConnection } from '../src/lib/exchanges/session'
 import { compilePlainEnglish } from '../src/lib/parser/plainEnglish'
 import { asUser, closePool, getPool } from '../src/lib/server/db'
 import { consume, limits } from '../src/lib/server/rateLimit'
@@ -121,9 +122,10 @@ test('the plan comes from the server and expires', { skip }, async () => {
 
 test('signing out ends the session at once', { skip }, async () => {
   const frank = await signUp('frank@example.com')
-  assert.equal((await me(call('/api/me', 'GET', undefined, { cookie: frank.cookie }))).status, 200)
+  const user = async () => (await (await me(call('/api/me', 'GET', undefined, { cookie: frank.cookie }))).json()).user
+  assert.equal((await user()).id, frank.id)
   assert.equal((await authPost(call('/api/auth/sign-out', 'POST', {}, { cookie: frank.cookie }))).status, 200)
-  assert.equal((await me(call('/api/me', 'GET', undefined, { cookie: frank.cookie }))).status, 401)
+  assert.equal(await user(), null)
   assert.equal((await authGet(call('/api/auth/ok'))).status, 200)
 })
 
@@ -137,7 +139,8 @@ test('an exchange connection works only for the user who made it', { skip }, asy
     exchangeId: 'binance', name: 'Main', credentials: { apiKey: 'sample', apiSecret: 'sample', isTestnet: true },
   }))
   assert.equal(created.status, 201)
-  const { id } = (await created.json()).account
+  const { account } = await created.json()
+  const { id } = account
   const connection = created.headers.getSetCookie()[0].split(';')[0]
   const listed = async (cookie: string) => {
     const response = await connections(send('GET', cookie))
@@ -153,6 +156,15 @@ test('an exchange connection works only for the user who made it', { skip }, asy
   }
   assert.equal((await authPost(call('/api/auth/sign-out', 'POST', {}, { cookie: heidi.cookie }))).status, 200)
   assert.deepEqual(await listed(`${heidi.cookie}; ${connection}`), [0, true])
+
+  // A connection made as a guest follows that person into their account, and then belongs to it.
+  // Sealed directly, because the requests above use up most of this address's sign-in and connection limit.
+  const guestCookie = `${exchangeCookiePrefix}${id}=` + sealConnection(exchangeCookiePrefix + id, {
+    owner: null, account, credentials: { apiKey: 'sample', apiSecret: 'sample', isTestnet: true }, expiresAt: Date.now() + 60_000,
+  })
+  const adopted = await connections(send('GET', `${ivan.cookie}; ${guestCookie}`))
+  assert.equal((await adopted.json()).accounts.length, 1)
+  assert.deepEqual(await listed(adopted.headers.getSetCookie()[0].split(';')[0]), [0, true])
 })
 
 test('the kill switch starts engaged, persists, and is audited', { skip }, async () => {

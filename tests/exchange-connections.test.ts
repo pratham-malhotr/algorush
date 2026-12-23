@@ -4,7 +4,7 @@ import test from 'node:test'
 import { NextRequest } from 'next/server'
 import { DELETE, GET, PATCH, POST } from '../src/app/api/exchange-connections/route'
 import { POST as POST_BINANCE_TESTNET } from '../src/app/api/exchange-connections/binance-testnet/route'
-import { buildSignedAccountCheck } from '../src/lib/exchanges/verifyAccount'
+import { buildSignedAccountCheck, verifyExchangeAccount } from '../src/lib/exchanges/verifyAccount'
 
 const credentials = { apiKey: 'sample-public-key', apiSecret: 'test-only-secret', passphrase: 'test passphrase', isTestnet: false }
 const timestamp = 1795712759000
@@ -38,6 +38,46 @@ test('signers use the documented URL, network, payload and authentication header
   assert.equal(new URL(buildSignedAccountCheck('bybit', { ...credentials, isTestnet: true }).url).hostname, 'api-testnet.bybit.com')
   assert.match(new Headers(buildSignedAccountCheck('gateio', credentials, timestamp).options.headers).get('SIGN') ?? '', /^[a-f0-9]{128}$/)
   assert.throws(() => buildSignedAccountCheck('lbank', { ...credentials, isTestnet: true }), /testnet/)
+})
+
+test('Bitget, MEXC, Kraken and BingX sign the request and read the balance', () => {
+  const secret = credentials.apiSecret
+  const hmac = (value: string, encoding: 'hex' | 'base64') => createHmac('sha256', secret).update(value).digest(encoding)
+  const bitget = buildSignedAccountCheck('bitget', credentials, timestamp)
+  assert.equal(new Headers(bitget.options.headers).get('ACCESS-SIGN'), hmac(`${timestamp}GET/api/v2/spot/account/assets`, 'base64'))
+  assert.throws(() => buildSignedAccountCheck('bitget', { ...credentials, passphrase: '' }), /passphrase/)
+  assert.deepEqual(bitget.balances({ code: '00000', data: [{ coin: 'usdt', available: '5' }] }), [{ asset: 'USDT', amount: 5 }])
+
+  const mexc = buildSignedAccountCheck('mexc', credentials, timestamp)
+  assert.equal(new URL(mexc.url).searchParams.get('signature'), hmac(`timestamp=${timestamp}&recvWindow=5000`, 'hex'))
+  const bingx = buildSignedAccountCheck('bingx', credentials, timestamp)
+  assert.equal(new URL(bingx.url).searchParams.get('signature'), hmac(`recvWindow=5000&timestamp=${timestamp}`, 'hex'))
+  assert.deepEqual(bingx.balances({ code: 0, data: { balances: [{ asset: 'BTC', free: '0.5' }] } }), [{ asset: 'BTC', amount: 0.5 }])
+  assert.equal(bingx.balances({ code: 100413 }), undefined)
+
+  const kraken = buildSignedAccountCheck('kraken', { ...credentials, apiSecret: Buffer.from('key').toString('base64') }, timestamp)
+  assert.equal(kraken.options.body, `nonce=${timestamp}`)
+  assert.equal(Buffer.from(new Headers(kraken.options.headers).get('API-Sign')!, 'base64').length, 64)
+  assert.deepEqual(kraken.balances({ error: [], result: { XXBT: '0.2', USDT: '9' } }), [{ asset: 'BTC', amount: 0.2 }, { asset: 'USDT', amount: 9 }])
+  assert.equal(kraken.balances({ error: ['EAPI:Invalid key'] }), undefined)
+})
+
+test('a wrong server clock does not fail a valid key, and refusals say what to fix', async t => {
+  const exchangeTime = Date.now() + 60_000
+  let accept = true
+  const mock = t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const headers = { date: new Date(exchangeTime).toUTCString() }
+    const signedAt = Number(new URL(url).searchParams.get('timestamp'))
+    if (!accept) return Response.json({ code: -1022, msg: credentials.apiSecret }, { status: 400, headers: { date: new Date().toUTCString() } })
+    return Math.abs(signedAt - exchangeTime) > 1_000
+      ? Response.json({ code: -1021 }, { status: 400, headers })
+      : Response.json({ balances: [{ asset: 'USDT', free: '7' }] }, { headers })
+  })
+  assert.equal((await verifyExchangeAccount('binance', credentials)).balanceUsdt, 7)
+  assert.equal(mock.mock.callCount(), 2)
+  accept = false
+  await assert.rejects(verifyExchangeAccount('binance', credentials), /Binance did not accept the API secret/)
+  assert.equal(mock.mock.callCount(), 3)
 })
 
 const base = 'http://127.0.0.1:3000'
