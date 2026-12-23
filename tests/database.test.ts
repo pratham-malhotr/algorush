@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+import { Client } from 'pg'
+import { GET as authGet, POST as authPost } from '../src/app/api/auth/[...all]/route'
+import { GET as killSwitchState, POST as killSwitch } from '../src/app/api/kill-switch/route'
+import { GET as me } from '../src/app/api/me/route'
+import { DELETE as remove, GET as read, PUT as update } from '../src/app/api/strategies/[id]/route'
+import { GET as list, POST as create } from '../src/app/api/strategies/route'
+import { compilePlainEnglish } from '../src/lib/parser/plainEnglish'
+import { asUser, closePool, getPool } from '../src/lib/server/db'
+import { tradingHalted } from '../src/lib/server/strategies'
+import { migrate } from '../scripts/migrate'
+
+// Creates and drops its own database. Point TEST_DATABASE_URL at a local server, never at production.
+const server = process.env.TEST_DATABASE_URL
+const skip = server ? false : 'TEST_DATABASE_URL is not set'
+const name = `algorush_test_${process.pid}`
+const adminKey = 'k'.repeat(40)
+
+async function admin(sql: string) {
+  const client = new Client({ connectionString: server })
+  await client.connect()
+  try { await client.query(sql) } finally { await client.end() }
+}
+
+before(async () => {
+  if (!server) return
+  await admin(`CREATE DATABASE ${name}`)
+  const url = new URL(server)
+  url.pathname = '/' + name
+  Object.assign(process.env, { DATABASE_URL: url.href, BETTER_AUTH_SECRET: 's'.repeat(40), BETTER_AUTH_URL: 'http://localhost', ADMIN_API_KEY: adminKey })
+  delete process.env.REDIS_URL
+  assert.deepEqual(await migrate(url.href), ['001_auth.sql', '002_app.sql'])
+  assert.deepEqual(await migrate(url.href), [])
+})
+
+after(async () => {
+  if (!server) return
+  await closePool()
+  await admin(`DROP DATABASE ${name}`)
+})
+
+function call(path: string, method = 'GET', body?: unknown, headers: Record<string, string> = {}) {
+  return new Request('http://localhost' + path, {
+    method, headers: { host: 'localhost', origin: 'http://localhost', 'content-type': 'application/json', ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+}
+
+const params = (id: string) => ({ params: Promise.resolve({ id }) })
+
+async function signUp(email: string) {
+  const response = await authPost(call('/api/auth/sign-up/email', 'POST', { email, password: 'correct horse battery', name: 'Test' }))
+  assert.equal(response.status, 200, await response.clone().text())
+  return { cookie: response.headers.getSetCookie().map(value => value.split(';')[0]).join('; '), id: (await response.json()).user.id as string }
+}
+
+const compiled = compilePlainEnglish('Buy BTC/USDT on 15m when RSI(14) is below 30. Exit when RSI(14) is above 60. Use $400.')
+assert.ok('strategy' in compiled)
+const { strategy } = compiled
+
+test('accounts, ownership and versions hold across the strategy API', { skip }, async () => {
+  const alice = await signUp('alice@example.com')
+  const bob = await signUp('bob@example.com')
+  assert.equal((await list(call('/api/strategies'))).status, 401)
+  assert.equal((await list(call('/api/strategies', 'GET', undefined, { cookie: 'better-auth.session_token=forged.value' }))).status, 401)
+  assert.equal((await create(call('/api/strategies', 'POST', { strategy }, { cookie: alice.cookie, origin: 'http://evil.example' }))).status, 403)
+  assert.equal((await create(call('/api/strategies', 'POST', { strategy: { name: 'x' } }, { cookie: alice.cookie }))).status, 400)
+
+  const created = await create(call('/api/strategies', 'POST', { strategy }, { cookie: alice.cookie }))
+  assert.equal(created.status, 201)
+  const { id } = (await created.json()).strategy
+  const path = '/api/strategies/' + id
+
+  assert.equal((await read(call(path, 'GET', undefined, { cookie: bob.cookie }), params(id))).status, 404)
+  assert.equal((await update(call(path, 'PUT', { version: 1, strategy }, { cookie: bob.cookie }), params(id))).status, 404)
+  assert.equal((await remove(call(path, 'DELETE', undefined, { cookie: bob.cookie }), params(id))).status, 404)
+  assert.deepEqual((await (await list(call('/api/strategies', 'GET', undefined, { cookie: bob.cookie }))).json()).strategies, [])
+
+  const save = () => update(call(path, 'PUT', { version: 1, strategy: { ...strategy, name: 'Renamed' } }, { cookie: alice.cookie }), params(id))
+  assert.deepEqual((await Promise.all([save(), save()])).map(response => response.status).sort(), [200, 409])
+  assert.equal((await (await read(call(path, 'GET', undefined, { cookie: alice.cookie }), params(id))).json()).strategy.version, 2)
+  assert.equal((await remove(call(path, 'DELETE', undefined, { cookie: alice.cookie }), params(id))).status, 200)
+
+  const { rows } = await getPool().query('SELECT action FROM audit_log WHERE actor = $1 ORDER BY id', [alice.id])
+  assert.deepEqual(rows.map(row => row.action), ['account.created', 'session.created', 'strategy.created', 'strategy.updated', 'strategy.deleted'])
+})
+
+test('the database itself blocks cross-user access, self-upgrades and forged audit entries', { skip }, async () => {
+  const carol = await signUp('carol@example.com')
+  const dave = await signUp('dave@example.com')
+  await asUser(carol.id, db => db.query('INSERT INTO strategy (user_id, name, definition) VALUES ($1, $2, $3)', [carol.id, 'Private', strategy]))
+  assert.equal((await asUser(dave.id, db => db.query('SELECT * FROM strategy'))).rowCount, 0)
+  assert.equal((await asUser(dave.id, db => db.query(`UPDATE strategy SET name = 'stolen'`))).rowCount, 0)
+  const refused = [
+    `INSERT INTO strategy (user_id, name, definition) VALUES ('${carol.id}', 'planted', '{}')`,
+    `INSERT INTO entitlement (user_id, plan) VALUES ('${dave.id}', 'Pro')`,
+    `INSERT INTO audit_log (actor, action) VALUES ('${carol.id}', 'forged')`,
+    'SELECT * FROM audit_log', 'SELECT * FROM "user"', 'SELECT * FROM session', 'UPDATE trading_control SET halted = false',
+  ]
+  for (const sql of refused) await assert.rejects(asUser(dave.id, db => db.query(sql)), { code: '42501' }, sql)
+  await assert.rejects(getPool().query('DELETE FROM audit_log'), /append-only/)
+  await assert.rejects(getPool().query('UPDATE audit_log SET actor = $1', ['x']), /append-only/)
+  // The restricted role must not leak into the next user of a pooled connection.
+  assert.notEqual((await getPool().query('SELECT current_user')).rows[0].current_user, 'algorush_user')
+})
+
+test('the plan comes from the server and expires', { skip }, async () => {
+  const erin = await signUp('erin@example.com')
+  const plan = async () => (await (await me(call('/api/me', 'GET', undefined, { cookie: erin.cookie }))).json()).user.plan
+  assert.equal(await plan(), 'Free')
+  await getPool().query(`INSERT INTO entitlement (user_id, plan, expires_at) VALUES ($1, 'Pro', now() + interval '1 day')`, [erin.id])
+  assert.equal(await plan(), 'Pro')
+  await getPool().query(`UPDATE entitlement SET expires_at = now() - interval '1 second' WHERE user_id = $1`, [erin.id])
+  assert.equal(await plan(), 'Free')
+})
+
+test('signing out ends the session at once', { skip }, async () => {
+  const frank = await signUp('frank@example.com')
+  assert.equal((await me(call('/api/me', 'GET', undefined, { cookie: frank.cookie }))).status, 200)
+  assert.equal((await authPost(call('/api/auth/sign-out', 'POST', {}, { cookie: frank.cookie }))).status, 200)
+  assert.equal((await me(call('/api/me', 'GET', undefined, { cookie: frank.cookie }))).status, 401)
+  assert.equal((await authGet(call('/api/auth/ok'))).status, 200)
+})
+
+test('the kill switch starts engaged, persists, and is audited', { skip }, async () => {
+  const headers = { authorization: `Bearer ${adminKey}` }
+  const state = async () => (await (await killSwitchState(call('/api/kill-switch', 'GET', undefined, headers))).json()).status
+  assert.equal(await state(), 'ENGAGED')
+  assert.equal((await killSwitch(call('/api/kill-switch', 'POST', { action: 'disengage' }, headers))).status, 200)
+  await closePool() // A restart keeps the saved state.
+  assert.equal(await state(), 'DISENGAGED')
+  assert.equal((await killSwitch(call('/api/kill-switch', 'POST', { action: 'engage' }, headers))).status, 200)
+  assert.equal(await tradingHalted(), true)
+  const { rows } = await getPool().query(`SELECT action FROM audit_log WHERE actor = 'admin' ORDER BY id`)
+  assert.deepEqual(rows.map(row => row.action), ['trading.resumed', 'trading.halted'])
+})

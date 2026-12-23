@@ -109,6 +109,8 @@ export const limits = {
   parse: { name: 'parse', limit: 120, windowMs: minute },
   credentials: { name: 'credentials', limit: 15, windowMs: minute },
   admin: { name: 'admin', limit: 10, windowMs: minute },
+  write: { name: 'write', limit: 60, windowMs: minute },
+  account: { name: 'account', limit: 30, windowMs: 15 * minute },
 } satisfies Record<string, RateLimit>
 
 /** Returns a 429 response when the caller is over the limit. */

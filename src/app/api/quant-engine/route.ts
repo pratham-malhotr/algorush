@@ -4,19 +4,11 @@ import { latestCloseTime } from '@/lib/paper/market'
 import { getClosedSpotCandles, isSpotSymbol } from '@/lib/prices/binanceSpot'
 import { readJson } from '@/lib/server/body'
 import { limited, limits } from '@/lib/server/rateLimit'
-import { StrategyDSLSchema } from '@/lib/types/strategy'
-
-const maxConditions = 160 // The compiler emits at most 80 per side.
+import { boundedStrategy } from '@/lib/server/strategyInput'
 
 const input = z.object({
   pair: z.string().max(25).default('BTC/USDT').refine(isSpotSymbol),
-  strategy: StrategyDSLSchema.refine(strategy =>
-    strategy.entryConditions.length + (strategy.exitConditions?.length ?? 0) <= maxConditions &&
-    strategy.instruments.length <= 20 && (strategy.filters?.length ?? 0) <= 20 && (strategy.logicGates?.length ?? 0) <= 20 &&
-    (strategy.riskParameters.takeProfitLadder?.length ?? 0) <= 20 &&
-    [...strategy.entryConditions, ...(strategy.exitConditions ?? [])].every(({ left, right }) =>
-      [left, right].every(side => typeof side !== 'object' || Object.values(side.parameters ?? {}).every(value => Math.abs(value) <= 1_000) && Object.keys(side.parameters ?? {}).length <= 10)),
-  ).nullish(),
+  strategy: boundedStrategy.nullish(),
   capital: z.coerce.number().positive().max(1e9).optional(),
   initialCapital: z.coerce.number().positive().max(1e9).optional(),
   leverage: z.coerce.number().min(1).max(125).default(1),

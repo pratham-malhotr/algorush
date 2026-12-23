@@ -30,13 +30,13 @@ function environment(t: { after: (fn: () => void) => void }, values: Record<stri
 
 test('the kill switch has no default password and rejects wrong tokens', async t => {
   const call = (token: string) => killSwitch(post('/api/kill-switch', { action: 'engage' }, { authorization: `Bearer ${token}` }))
-  environment(t, { ADMIN_API_KEY: undefined })
+  environment(t, { ADMIN_API_KEY: undefined, DATABASE_URL: undefined })
   assert.equal((await call('at_admin_master_secret')).status, 503)
   process.env.ADMIN_API_KEY = 'at_admin_master_secret'
   assert.equal((await call('at_admin_master_secret')).status, 503)
   process.env.ADMIN_API_KEY = 'k'.repeat(40)
   assert.equal((await call('at_admin_master_secret')).status, 401)
-  assert.equal((await call('k'.repeat(40))).status, 200)
+  assert.equal((await call('k'.repeat(40))).status, 503, 'accepted, but there is no database to save to')
 })
 
 test('no payment endpoint reports success', async () => {
@@ -110,12 +110,12 @@ test('a flood of new callers cannot reset an exhausted limit', async t => {
 })
 
 test('failed attempts are throttled but never lock out the administrator', async t => {
-  environment(t, { ADMIN_API_KEY: 'k'.repeat(40), REDIS_URL: undefined, VERCEL: undefined, TRUSTED_PROXY_HOPS: undefined })
+  environment(t, { ADMIN_API_KEY: 'k'.repeat(40), DATABASE_URL: undefined, REDIS_URL: undefined, VERCEL: undefined, TRUSTED_PROXY_HOPS: undefined })
   const call = (token: string) => killSwitch(post('/api/kill-switch', { action: 'engage' }, { authorization: `Bearer ${token}` }))
   let status = 0
   for (let i = 0; i < 12; i++) status = (await call('wrong')).status
   assert.equal(status, 429)
-  assert.equal((await call('k'.repeat(40))).status, 200)
+  assert.equal((await call('k'.repeat(40))).status, 503, 'accepted, but there is no database to save to')
 })
 
 test('backtests reject oversized bodies and too many conditions before any market request', async t => {
