@@ -105,6 +105,17 @@ test('a flood of new callers cannot reset an exhausted limit', async t => {
   await consume(rule, 'victim')
   for (let i = 0; i < 20_100; i++) await consume(rule, `caller-${i}`)
   assert.equal((await consume(rule, 'victim')).allowed, false)
+  const late = await Promise.all(Array.from({ length: 50 }, (_, i) => consume({ ...rule, limit: 100 }, `late-${i}`)))
+  assert.ok(late.every(result => result.allowed), 'new callers still get service when the table is full')
+})
+
+test('failed attempts are throttled but never lock out the administrator', async t => {
+  environment(t, { ADMIN_API_KEY: 'k'.repeat(40), REDIS_URL: undefined, VERCEL: undefined, TRUSTED_PROXY_HOPS: undefined })
+  const call = (token: string) => killSwitch(post('/api/kill-switch', { action: 'engage' }, { authorization: `Bearer ${token}` }))
+  let status = 0
+  for (let i = 0; i < 12; i++) status = (await call('wrong')).status
+  assert.equal(status, 429)
+  assert.equal((await call('k'.repeat(40))).status, 200)
 })
 
 test('backtests reject oversized bodies and too many conditions before any market request', async t => {

@@ -6,9 +6,11 @@ export interface RateLimit { name: string; limit: number; windowMs: number }
 export interface RateResult { allowed: boolean; retryAfter: number }
 
 const maxBuckets = 20_000
+const overflowSlots = 1_024
 const rules = new Map<string, Map<string, { count: number; resetAt: number }>>()
 let redis: Redis | undefined
 let warned = false
+let warnedProxy = false
 
 function sharedStore() {
   if (!process.env.REDIS_URL) {
@@ -34,7 +36,11 @@ function consumeLocal(name: string, key: string, limit: number, windowMs: number
     if (buckets.size >= maxBuckets) {
       for (const [other, value] of buckets) if (value.resetAt <= now) buckets.delete(other)
       // A live counter is never dropped, because that would hand its caller a fresh limit.
-      if (buckets.size >= maxBuckets) return { allowed: false, retryAfter: 60 }
+      // New callers then share a fixed set of overflow counters, so a flood cannot lock everyone out.
+      if (buckets.size >= maxBuckets && !key.startsWith('overflow:')) {
+        const slot = createHash('sha256').update(key).digest().readUInt16BE() % overflowSlots
+        return consumeLocal(name, `overflow:${slot}`, limit, windowMs, now)
+      }
     }
     bucket = { count: 0, resetAt: now + windowMs }
     buckets.set(key, bucket)
@@ -84,6 +90,10 @@ export function clientAddress(request: Request) {
   else {
     const hops = Number(process.env.TRUSTED_PROXY_HOPS)
     if (Number.isInteger(hops) && hops > 0) address = request.headers.get('x-forwarded-for')?.split(',').at(-hops)?.trim()
+    else if (process.env.NODE_ENV === 'production' && !warnedProxy) {
+      warnedProxy = true
+      console.warn('TRUSTED_PROXY_HOPS is not set. All callers share one rate limit.')
+    }
   }
   return address && isIP(address) ? subject(address) : 'unknown'
 }

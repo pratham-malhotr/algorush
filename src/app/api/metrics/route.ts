@@ -1,8 +1,7 @@
-import { limited, limits } from '@/lib/server/rateLimit'
 import { checkBearer } from '@/lib/server/secrets'
 
 export async function GET(request: Request) {
-  const denied = await limited(request, limits.compute) ?? checkBearer(request, 'METRICS_API_KEY')
+  const denied = await checkBearer(request, 'METRICS_API_KEY')
   if (denied) return denied
   const metrics = [
     '# TYPE process_uptime_seconds gauge',
