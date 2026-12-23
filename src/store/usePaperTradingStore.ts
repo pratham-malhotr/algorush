@@ -1,3 +1,4 @@
+import { toast } from 'sonner'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { conditionUsesElapsedTime, createStrategyEvaluator, strategyLookbackByTimeframe, type CandleSeries } from '@/lib/backtester/engine'
@@ -5,6 +6,7 @@ import { advanceProtection, adverseExit, markAccountRisk, priceAtGain, profitTar
 import { hasCurrentCandles, intervalMs, isFreshTrade, latestCloseTime, strategyTimeframes, type MarketTrade } from '@/lib/paper/market'
 import { paperPositionSize, paperStrategyError } from '@/lib/paper/strategy'
 import { readPaperMarket } from '@/lib/paper/feed'
+import { saveToAccount, type AccountStrategy } from '@/lib/account/savedStrategies'
 import type { StrategyDSL, Timeframe } from '@/lib/types/strategy'
 
 export interface Position {
@@ -37,6 +39,8 @@ export interface Trade {
 
 export interface ActiveStrategy {
   id: string
+  /** The matching record in the signed-in account. */
+  savedId?: string
   name: string
   strategy: StrategyDSL
   status: 'RUNNING' | 'STOPPED'
@@ -71,6 +75,7 @@ interface PaperTradingState {
   markStrategyTriggered: (id: string, triggered: boolean) => void
   applyMarketUpdate: (symbol: string, trade: MarketTrade, candles: CandleSeries) => void
   haltAllTrading: () => void
+  restoreStrategies: (saved: AccountStrategy[]) => void
 }
 
 function collateral(position: Position) {
@@ -94,6 +99,7 @@ function equityOf(balance: number, positions: Position[]) {
   return balance + positions.reduce((value, position) => value + collateral(position) + (position.unrealizedPnl ?? 0), 0)
 }
 
+const guestAccount = 'algotext-paper-trading'
 const pollingSymbols = new Set<string>()
 let legacyFeed = false
 
@@ -146,9 +152,13 @@ export const usePaperTradingStore = create<PaperTradingState>()(
     deployStrategy: (strategy, options) => {
       const error = paperStrategyError(strategy)
       if (error && options?.validate) throw new Error(error)
+      const id = crypto.randomUUID()
+      const definition = JSON.stringify(strategy)
+      const savedId = get().activeStrategies.find(active => active.savedId && JSON.stringify(active.strategy) === definition)?.savedId
       set(state => ({
         activeStrategies: [...state.activeStrategies, {
-          id: crypto.randomUUID(),
+          id,
+          savedId,
           name: strategy.name,
           strategy,
           status: error ? 'STOPPED' : 'RUNNING',
@@ -158,7 +168,23 @@ export const usePaperTradingStore = create<PaperTradingState>()(
           accountRisk: markAccountRisk(undefined, strategy.riskParameters, equityOf(state.balance, state.positions), Date.now()),
         }],
       }))
+      if (savedId) return
+      saveToAccount(strategy)
+        .then(saved => {
+          if (saved) set(state => ({ activeStrategies: state.activeStrategies.map(active => active.id === id ? { ...active, savedId: saved } : active) }))
+        })
+        .catch(() => toast.error('The strategy is running here but could not be saved to your account.'))
     },
+
+    // Strategies from other devices arrive stopped. Nothing starts trading without a click.
+    restoreStrategies: saved => set(state => {
+      const known = new Set(state.activeStrategies.map(active => active.savedId))
+      return {
+        activeStrategies: [...state.activeStrategies, ...saved.filter(({ id }) => !known.has(id)).map(({ id, name, definition }) => ({
+          id, savedId: id, name, strategy: definition, status: 'STOPPED' as const, pnl: 0,
+        }))],
+      }
+    }),
 
     // Existing manual Market and Arbitrage callers keep their own position.
     executeTrade: (type, symbol, qty, price) => {
@@ -346,7 +372,7 @@ export const usePaperTradingStore = create<PaperTradingState>()(
       activeStrategies: state.activeStrategies.map(active => ({ ...active, status: 'STOPPED' })),
     })),
   }), {
-    name: 'algotext-paper-trading',
+    name: guestAccount,
     partialize: ({ balance, positions, trades, equityHistory, activeStrategies, pendingHalt, haltRequestedAt }) => ({
       balance, positions, trades, equityHistory, activeStrategies, pendingHalt, haltRequestedAt,
     }),
@@ -363,3 +389,22 @@ export const usePaperTradingStore = create<PaperTradingState>()(
     },
   }),
 )
+
+/** Gives each signed-in user a separate paper account in this browser. A first sign-in takes over the guest's. */
+export function switchPaperAccount(userId: string | null) {
+  const { persist, getInitialState } = usePaperTradingStore
+  if (!persist) { // This browser blocks storage, so the paper account lives in memory only.
+    usePaperTradingStore.setState(getInitialState())
+    return
+  }
+  const name = userId ? `${guestAccount}:${userId}` : guestAccount
+  const { name: current, partialize } = persist.getOptions()
+  if (current === name) return
+  if (!localStorage.getItem(name)) {
+    const guest = userId && current === guestAccount ? localStorage.getItem(guestAccount) : null
+    localStorage.setItem(name, guest ?? JSON.stringify({ state: partialize!(getInitialState()), version: 0 }))
+    if (guest) localStorage.removeItem(guestAccount)
+  }
+  persist.setOptions({ name })
+  void persist.rehydrate()
+}

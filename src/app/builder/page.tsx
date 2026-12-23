@@ -350,23 +350,12 @@ export default function BuilderPage() {
 
                 {/* Emergency Kill Switch */}
                 <button
-                  onClick={async () => {
+                  onClick={() => {
+                    // Stops this user's own trading. The platform-wide switch needs the administrator's key.
                     setIsToolsDropdownOpen(false)
-                    try {
-                      await fetch('/api/kill-switch', {
-                        method: 'POST',
-                        headers: { 
-                          'Content-Type': 'application/json',
-                          'Authorization': 'Bearer at_admin_master_secret'
-                        },
-                        body: JSON.stringify({ action: 'engage' })
-                      });
-                      setStrategyStatus('Paused');
-                      haltAllTrading();
-                      toast.error('CRITICAL: Kill Switch Engaged. All trading halted.');
-                    } catch (e) {
-                      toast.error('Error engaging Kill Switch!');
-                    }
+                    setStrategyStatus('Paused');
+                    haltAllTrading();
+                    toast.error('CRITICAL: Kill Switch Engaged. All trading halted.');
                   }}
                   className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-accent-red hover:bg-accent-red/10 transition-colors cursor-pointer"
                 >

@@ -27,10 +27,10 @@ export default function DashboardPage() {
         </div>
         <div className="flex items-center gap-6">
           <Link href="/builder" className="text-sm font-medium hover:text-accent-blue transition-colors">Build Strategy</Link>
-          <Link href="/billing" className="text-sm font-medium hover:text-accent-blue transition-colors">Plan: {user?.plan}</Link>
-          <div className="h-8 w-8 rounded-full bg-accent-blue flex items-center justify-center font-bold text-white">
-            {user?.name.charAt(0)}
-          </div>
+          <Link href="/billing" className="text-sm font-medium hover:text-accent-blue transition-colors">Plan: {user?.plan ?? 'Free'}</Link>
+          <Link href="/login" aria-label={user ? 'Your account' : 'Log in'} className="h-8 w-8 rounded-full bg-accent-blue flex items-center justify-center font-bold text-white">
+            {(user?.name || 'Guest').charAt(0).toUpperCase()}
+          </Link>
         </div>
       </header>
 

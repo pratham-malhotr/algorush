@@ -15,12 +15,12 @@ import { toast } from 'sonner';
 import { normalizeStrategyDSL } from '@/lib/parser/strategyNormalizer';
 import { runLocalBacktest, generateMockData, BacktestResult } from '@/lib/backtester/engine';
 
-export default function StrategyDetailsPage({ params }: { params: { id: string } }) {
+export default function StrategyDetailsPage({ params }: { params: Promise<{ id: string }> }) {
   const router = useRouter();
   const { getStrategy, getCreator } = useMarketplaceStore();
   const { loadStrategyIntoCanvas } = useBuilderStore();
   
-  const strategy = getStrategy(params.id);
+  const strategy = getStrategy(React.use(params).id);
   const creator = strategy ? getCreator(strategy.creatorId) : undefined;
 
   const [cloning, setCloning] = React.useState(false);

@@ -6,6 +6,7 @@ import { Providers } from "./providers";
 
 import { PageTransition } from "@/components/layout/PageTransition";
 import { NoiseOverlay } from "@/components/ui/NoiseOverlay";
+import { SessionSync } from "@/components/auth/SessionSync";
 import { PaperTradingEngine } from "@/components/trading/PaperTradingEngine";
 const inter = Inter({
   variable: "--font-inter",
@@ -43,6 +44,7 @@ export default function RootLayout({
       className={`${inter.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col bg-bg-base text-text-primary relative">
+        <SessionSync />
         <PaperTradingEngine />
         <NoiseOverlay />
         <Providers>

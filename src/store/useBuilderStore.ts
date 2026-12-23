@@ -1064,7 +1064,6 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer at_admin_master_secret',
           ...(claudeApiKey ? { 'x-claude-api-key': claudeApiKey } : {}),
           ...(groqApiKey ? { 'x-groq-api-key': groqApiKey } : {}),
           ...(geminiApiKey ? { 'x-gemini-api-key': geminiApiKey } : {}),

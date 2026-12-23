@@ -316,7 +316,7 @@ Connecting to Localhost:3000 market candle database...`)
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Authorization": apiEndpoint === "/api/v1/orders" ? "Bearer at_live_paper_preview_key" : "Bearer at_admin_master_secret"
+          ...(apiEndpoint === "/api/v1/orders" ? { "Authorization": "Bearer at_live_paper_preview_key" } : {})
         },
         body: JSON.stringify(reqBody)
       })

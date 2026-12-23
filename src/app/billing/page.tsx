@@ -85,7 +85,7 @@ export default function BillingPage() {
 
         <div className="grid md:grid-cols-3 gap-8">
           {plans.map((plan) => {
-            const isCurrent = user?.plan === plan.planType;
+            const isCurrent = (user?.plan ?? 'Free') === plan.planType;
             return (
               <div 
                 key={plan.name} 

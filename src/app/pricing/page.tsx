@@ -70,6 +70,22 @@ export default function PricingPage() {
   const bip21Uri = `bitcoin:${MERCHANT_BTC_ADDRESS}?amount=${btcAmount}&label=AlgoText%20VIP`
   const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(bip21Uri)}&margin=8`
 
+  // The payment address appears only after the server confirms it can take and verify a payment.
+  const startCheckout = async (plan: 'PRO' | 'ELITE') => {
+    try {
+      const response = await fetch('/api/payments/create', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan, billingCycle: isAnnual ? 'annual' : 'monthly' }), signal: AbortSignal.timeout(15_000),
+      })
+      const data = await response.json()
+      if (!response.ok || data.success !== true) throw new Error(data.error)
+      setOrderExpiry(900)
+      setCheckoutPlan(plan)
+    } catch (error) {
+      toast.error((error instanceof Error && error.message) || 'Payments are unavailable. Do not send funds.')
+    }
+  }
+
   const handleCopyAddress = () => {
     navigator.clipboard.writeText(MERCHANT_BTC_ADDRESS)
     setCopiedAddress(true)
@@ -267,7 +283,7 @@ export default function PricingPage() {
             </div>
 
             <button 
-              onClick={() => { setOrderExpiry(900); setCheckoutPlan('PRO') }}
+              onClick={() => void startCheckout('PRO')}
               className="w-full py-4 rounded-2xl font-bold bg-accent-blue hover:bg-blue-600 text-white shadow-lg shadow-accent-blue/30 transition-all duration-300 flex items-center justify-center gap-2"
             >
               <Bitcoin className="h-4 w-4" />
@@ -315,7 +331,7 @@ export default function PricingPage() {
             </div>
 
             <button 
-              onClick={() => { setOrderExpiry(900); setCheckoutPlan('ELITE') }}
+              onClick={() => void startCheckout('ELITE')}
               className="w-full py-4 rounded-2xl font-bold border border-bg-border bg-bg-elevated hover:bg-bg-border/50 text-text-primary transition-all duration-300 flex items-center justify-center gap-2"
             >
               <Bitcoin className="h-4 w-4" />
