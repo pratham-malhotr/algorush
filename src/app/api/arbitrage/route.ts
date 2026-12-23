@@ -80,25 +80,23 @@ export interface TriangularOpportunity {
   notes?: string;
 }
 
-// Exchange fee rate mapping (Institutional API / VIP Tiers)
+// Regular-tier spot taker fees in percent, checked 2026-12-23. Rates vary by region and account.
+// Gate.io publishes 0.1 to 0.2, so the higher figure applies.
 const EXCHANGE_FEES: Record<string, number> = {
-  Binance: 0.035,  // Institutional VIP tier / BNB rebate
-  OKX: 0.035,      // Institutional VIP tier
-  Bybit: 0.035,    // Institutional VIP tier
-  KuCoin: 0.035,   // Institutional VIP tier
-  'Gate.io': 0.035,// Institutional VIP tier
-  Kraken: 0.035,   // Kraken Institutional / Pro tier
-  Coinbase: 0.045  // Coinbase Advanced Trade API tier
+  Binance: 0.1,
+  OKX: 0.1,
+  Bybit: 0.1,
+  KuCoin: 0.1,
+  'Gate.io': 0.2,
+  Kraken: 0.8
 };
-
-function getNetworkGasFee(asset: Asset): number {
-  return 0.00;
-}
 
 // Global server-side cache for high performance & resilience
 let cachedPayload: any = null;
 let lastCacheTimestamp = 0;
 const CACHE_TTL_MS = 2500; // 2.5s real-time refresh
+const MAX_STALE_MS = 15_000; // Older quotes are withheld, even when every venue is down.
+let activeScan: Promise<any> | null = null;
 
 export async function GET(request: Request) {
   const denied = await limited(request, limits.market)
@@ -108,29 +106,35 @@ export async function GET(request: Request) {
     return NextResponse.json({ ...cachedPayload, cached: true });
   }
 
+  try {
+    // Concurrent callers share one scan, so traffic does not multiply exchange requests.
+    activeScan ??= scanMarkets().finally(() => { activeScan = null; });
+    return NextResponse.json(await activeScan);
+  } catch (error) {
+    console.error('[API /api/arbitrage] Scan error:', error);
+    if (cachedPayload && Date.now() - lastCacheTimestamp < MAX_STALE_MS) {
+      return NextResponse.json({ ...cachedPayload, cached: true, stale: true });
+    }
+    return NextResponse.json({ error: 'Live exchange quotes are unavailable.' }, { status: 503 });
+  }
+}
+
+async function scanMarkets() {
   const startTime = Date.now();
-  const latencies: Record<string, number> = {
-    Binance: 12,
-    Bybit: 15,
-    KuCoin: 18,
-    'Gate.io': 16,
-    OKX: 20,
-    Kraken: 25
-  };
+  const latencies: Record<string, number> = {};
 
   async function timedFetch(name: string, url: string, options: RequestInit = {}) {
     const t0 = performance.now();
     try {
       const res = await fetch(url, options);
+      if (!res.ok) return null;
       latencies[name] = Math.max(1, Math.round(performance.now() - t0));
-      return res.json();
+      return await res.json();
     } catch {
-      latencies[name] = Math.max(1, Math.round(performance.now() - t0));
       return null;
     }
   }
 
-  try {
     // Parallel live ingestion across top cryptocurrency exchanges
     const [
       binanceBookRes,
@@ -214,7 +218,7 @@ export async function GET(request: Request) {
         if (t.symbol && t.symbol.endsWith('USDT')) {
           binanceFunding[t.symbol] = {
             markPrice: parseFloat(t.markPrice) || 0,
-            fundingRate8h: (parseFloat(t.lastFundingRate) || 0.0001) * 100,
+            fundingRate8h: (parseFloat(t.lastFundingRate) || 0) * 100,
             nextFundingTime: t.nextFundingTime || (Date.now() + 1000 * 60 * 60 * 4)
           };
         }
@@ -234,7 +238,7 @@ export async function GET(request: Request) {
             bidQty: parseFloat(t.bid1Size) || 0,
             askQty: parseFloat(t.ask1Size) || 0,
             last: parseFloat(t.lastPrice) || (bid + ask) / 2,
-            quoteVol: parseFloat(t.volume24h) || 0
+            quoteVol: parseFloat(t.turnover24h) || 0
           };
         }
       });
@@ -247,7 +251,7 @@ export async function GET(request: Request) {
         if (t.symbol && t.symbol.endsWith('USDT')) {
           bybitFunding[t.symbol] = {
             markPrice: parseFloat(t.markPrice) || 0,
-            fundingRate8h: (parseFloat(t.fundingRate) || 0.0001) * 100,
+            fundingRate8h: (parseFloat(t.fundingRate) || 0) * 100,
             nextFundingTime: parseFloat(t.nextFundingTime) || (Date.now() + 1000 * 60 * 60 * 4)
           };
         }
@@ -380,7 +384,7 @@ export async function GET(request: Request) {
           bidQty: q.bidQty || 0,
           askQty: q.askQty || 0,
           last: q.last,
-          volumeUsdt: q.quoteVol || 100000
+          volumeUsdt: q.quoteVol || 0
         });
       }
 
@@ -393,7 +397,7 @@ export async function GET(request: Request) {
           bidQty: q.bidQty || 0,
           askQty: q.askQty || 0,
           last: q.last,
-          volumeUsdt: q.quoteVol || 100000
+          volumeUsdt: q.quoteVol || 0
         });
       }
 
@@ -406,7 +410,7 @@ export async function GET(request: Request) {
           bidQty: q.bidQty || 0,
           askQty: q.askQty || 0,
           last: q.last,
-          volumeUsdt: q.quoteVol || 100000
+          volumeUsdt: q.quoteVol || 0
         });
       }
 
@@ -419,7 +423,7 @@ export async function GET(request: Request) {
           bidQty: q.bidQty || 0,
           askQty: q.askQty || 0,
           last: q.last,
-          volumeUsdt: q.quoteVol || 80000
+          volumeUsdt: q.quoteVol || 0
         });
       }
 
@@ -432,7 +436,7 @@ export async function GET(request: Request) {
           bidQty: q.bidQty || 0,
           askQty: q.askQty || 0,
           last: q.last,
-          volumeUsdt: q.quoteVol || 100000
+          volumeUsdt: q.quoteVol || 0
         });
       }
 
@@ -445,7 +449,7 @@ export async function GET(request: Request) {
           bidQty: q.bidQty || 0,
           askQty: q.askQty || 0,
           last: q.last,
-          volumeUsdt: q.quoteVol || 80000
+          volumeUsdt: q.quoteVol || 0
         });
       }
 
@@ -513,8 +517,8 @@ export async function GET(request: Request) {
       // Real spot cross-venue sanity filter: reject extreme artifacts
       if (grossSpreadPct > 5.0 || grossSpreadPct < -2.0) return;
 
-      const buyFeePct = EXCHANGE_FEES[bestBuy.exchange] || 0.035;
-      const sellFeePct = EXCHANGE_FEES[bestSell.exchange] || 0.035;
+      const buyFeePct = EXCHANGE_FEES[bestBuy.exchange];
+      const sellFeePct = EXCHANGE_FEES[bestSell.exchange];
       const totalFeePct = buyFeePct + sellFeePct;
       const netSpreadPct = +(grossSpreadPct - totalFeePct).toFixed(3);
 
@@ -547,16 +551,13 @@ export async function GET(request: Request) {
       const buyOrderBook = { asks: level(bestBuy.ask, bestBuy.askQty), bids: level(bestBuy.bid, bestBuy.bidQty) };
       const sellOrderBook = { asks: level(bestSell.ask, bestSell.askQty), bids: level(bestSell.bid, bestSell.bidQty) };
 
-      const maxTradableVol = Math.min(
-        bestBuy.volumeUsdt * 0.08,
-        bestSell.volumeUsdt * 0.08,
-        250000
-      );
+      // Only the size quoted at the best price is tradable at that price. Pairs with no reported size are skipped.
+      const quotedSizes = [bestBuy.ask * bestBuy.askQty, bestSell.bid * bestSell.bidQty].filter(size => size > 0);
+      if (quotedSizes.length === 0) return;
+      const maxTradableVol = Math.max(1, Math.min(...quotedSizes));
 
-      // Real network execution latency measured across the two active venues
-      const buyLat = latencies[bestBuy.exchange] || 15;
-      const sellLat = latencies[bestSell.exchange] || 15;
-      const executionTimeMs = Math.max(2, Math.round((buyLat + sellLat) / 4));
+      // Slower of the two measured quote requests. Order placement is not measured.
+      const executionTimeMs = Math.max(latencies[bestBuy.exchange], latencies[bestSell.exchange]);
 
       spatialOpportunities.push({
         id: `arb-spatial-${baseSym.toLowerCase()}`,
@@ -572,7 +573,7 @@ export async function GET(request: Request) {
         grossSpreadPct,
         buyFeeRatePct: buyFeePct,
         sellFeeRatePct: sellFeePct,
-        networkGasFeeUsdt: getNetworkGasFee(asset),
+        networkGasFeeUsdt: 0,
         maxTradeVolumeUsdt: Math.round(maxTradableVol),
         executionTimeMs,
         status,
@@ -581,7 +582,7 @@ export async function GET(request: Request) {
         quotes: quotesMap,
         buyOrderBook,
         sellOrderBook,
-        notes: `Real live spread between ${bestBuy.exchange} and ${bestSell.exchange} across ${validVenues.length} active exchanges.`
+        notes: `Real live spread between ${bestBuy.exchange} and ${bestSell.exchange} across ${validVenues.length} active exchanges. Assumes funds already held on both. Transfer costs are not included.`
       });
     });
 
@@ -612,7 +613,9 @@ export async function GET(request: Request) {
         if (!futuresP || futuresP <= 0) return;
 
         // Accurate 8h funding yield annualized: 3 periods per day * 365 days
-        const apy = +(Math.abs(fundRate) * 3 * 365).toFixed(2);
+        // Holding spot and shorting the perpetual earns only positive funding. It pays when funding is negative.
+        if (fundRate <= 0) return;
+        const apy = +(fundRate * 3 * 365).toFixed(2);
         const basisSpread = +(((futuresP - spotLive) / spotLive) * 100).toFixed(3);
 
         const recCapital = baseSym === 'BTC' ? 50000 : baseSym === 'ETH' ? 40000 : 25000;
@@ -639,8 +642,8 @@ export async function GET(request: Request) {
           estAnnualReturnUsdt: estAnnual,
           nextFundingIn,
           recommendedCapitalUsdt: recCapital,
-          riskLevel: 'LOW',
-          notes: `Delta-neutral Cash-and-Carry on ${baseSym}: Earn real 8h funding rate payment (${fundRate > 0 ? '+' : ''}${fundRate.toFixed(4)}%) with price volatility 100% hedged.`
+          riskLevel: 'MEDIUM',
+          notes: `Delta-neutral Cash-and-Carry on ${baseSym}: Current funding +${fundRate.toFixed(4)}%. The yield assumes this rate holds, and excludes fees and liquidation risk on the short.`
         });
       }
     });
@@ -650,7 +653,7 @@ export async function GET(request: Request) {
 
     // ═══ 3. DYNAMIC REAL TRIANGULAR ARBITRAGE (BINANCE BOOKTICKER) ═══
     const startCapitalTri = 50000;
-    const binanceVipFeeRate = 0.00035; // 0.035% VIP taker per leg
+    const takerFee = EXCHANGE_FEES.Binance / 100;
 
     const candidateTriLoops = [
       { base: 'BTC', intermediate: 'ETH', pair: 'ETHBTC', category: 'Layer 1' },
@@ -677,16 +680,16 @@ export async function GET(request: Request) {
       }
 
       // Forward Path: USDT -> Base (BTC) -> Intermediate (e.g. ETH) -> USDT
-      const baseAmtA = (startCapitalTri / q1.ask) * (1 - binanceVipFeeRate);
-      const interAmtA = (baseAmtA / q2.ask) * (1 - binanceVipFeeRate);
-      const endUsdtA = (interAmtA * q3.bid) * (1 - binanceVipFeeRate);
+      const baseAmtA = (startCapitalTri / q1.ask) * (1 - takerFee);
+      const interAmtA = (baseAmtA / q2.ask) * (1 - takerFee);
+      const endUsdtA = (interAmtA * q3.bid) * (1 - takerFee);
       const netProfitA = +(endUsdtA - startCapitalTri).toFixed(2);
       const netReturnPctA = +(((endUsdtA - startCapitalTri) / startCapitalTri) * 100).toFixed(3);
 
       // Reverse Path: USDT -> Intermediate (e.g. ETH) -> Base (BTC) -> USDT
-      const interAmtB = (startCapitalTri / q3.ask) * (1 - binanceVipFeeRate);
-      const baseAmtB = (interAmtB * q2.bid) * (1 - binanceVipFeeRate);
-      const endUsdtB = (baseAmtB * q1.bid) * (1 - binanceVipFeeRate);
+      const interAmtB = (startCapitalTri / q3.ask) * (1 - takerFee);
+      const baseAmtB = (interAmtB * q2.bid) * (1 - takerFee);
+      const endUsdtB = (baseAmtB * q1.bid) * (1 - takerFee);
       const netProfitB = +(endUsdtB - startCapitalTri).toFixed(2);
       const netReturnPctB = +(((endUsdtB - startCapitalTri) / startCapitalTri) * 100).toFixed(3);
 
@@ -720,15 +723,16 @@ export async function GET(request: Request) {
         netReturnPct: chosenNetReturnPct,
         legs,
         timestamp: 'Live Real-time',
-        notes: `3-leg atomic orderbook routing inside Binance internal matching engine via ${loop.pair}.`
+        notes: `Three separate Binance orders via ${loop.pair}. Prices can move between legs.`
       });
     });
 
     triangularOpportunities.sort((a, b) => b.netReturnPct - a.netReturnPct);
 
-    const activeExchanges = ['Binance', 'Bybit', 'KuCoin', 'Gate.io'];
-    if (Object.keys(okxQuotes).length > 0) activeExchanges.push('OKX');
-    if (Object.keys(krakenQuotes).length > 0) activeExchanges.push('Kraken');
+    const activeExchanges = Object.entries({
+      Binance: binanceQuotes, Bybit: bybitQuotes, KuCoin: kucoinQuotes, 'Gate.io': gateQuotes, OKX: okxQuotes, Kraken: krakenQuotes
+    }).filter(([, quotes]) => Object.keys(quotes).length > 0).map(([exchange]) => exchange);
+    if (activeExchanges.length < 2) throw new Error('Fewer than two exchanges returned quotes.');
 
     const responsePayload = {
       spatial: spatialOpportunities,
@@ -743,17 +747,6 @@ export async function GET(request: Request) {
     };
 
     cachedPayload = responsePayload;
-    lastCacheTimestamp = now;
-
-    return NextResponse.json(responsePayload);
-  } catch (error: any) {
-    console.error('[API /api/arbitrage] Scan error:', error);
-    if (cachedPayload) {
-      return NextResponse.json({ ...cachedPayload, cached: true, error: error.message });
-    }
-    return NextResponse.json(
-      { error: 'Failed to scan live exchange order books', message: error.message },
-      { status: 500 }
-    );
-  }
+    lastCacheTimestamp = Date.now();
+    return responsePayload;
 }
