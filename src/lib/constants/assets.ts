@@ -569,7 +569,7 @@ export const CRYPTO_ASSETS: Asset[] = [
     technicalSummary: { rsi14: 73.5, rsiSignal: 'Overbought', macdSignal: 'Bullish', ema20_50: 'Bullish Cross', overall: 'Strong Buy' }
   },
   {
-    symbol: 'BEAM/USDT', name: 'Beam', market: 'CRYPTO', price: 0.0652, change24h: 3.165,
+    symbol: 'BEAMX/USDT', name: 'Beam', market: 'CRYPTO', price: 0.0652, change24h: 3.165,
     marketCap: 3273040000, marketCapFormatted: '$3.27B', fdv: 4094560000, fdvFormatted: '$4.09B',
     volume24h: 739250, volume24hFormatted: '$739,250.42', circulatingSupply: 50200000000, circulatingSupplyFormatted: '50.2B BEAM',
     totalSupply: 62800000000, totalSupplyFormatted: '62.8B BEAM', ath: 0.044, athChange: 48.2,

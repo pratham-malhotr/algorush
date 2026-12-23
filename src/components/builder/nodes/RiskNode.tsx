@@ -22,16 +22,19 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
     leverage: 10
   }
 
-  const sl = risk.stopLossPercentage ?? 2.5
-  const tp = risk.takeProfitPercentage ?? 6.0
+  const sl = risk.stopLossPercentage
+  const tp = risk.takeProfitPercentage
   const trail = risk.trailingStopPercentage
   const maxDD = risk.maxDailyDrawdownPct
-  const leverage = risk.leverage ?? 10
+  const leverage = risk.leverage ?? 1
 
   // Calculate risk-reward ratio
-  const rrRatio = sl > 0 ? (tp / sl).toFixed(1) : '2.0'
+  const rrRatio = sl && tp ? `1:${(tp / sl).toFixed(1)}` : '—'
+  const bracketTotal = (sl ?? 0) + (tp ?? 0)
+  const slWidth = sl ? Math.min(50, Math.max(20, (sl / bracketTotal) * 100)) : 0
+  const tpWidth = tp ? Math.min(80, Math.max(50, (tp / bracketTotal) * 100)) : 0
   const estLiquidationPct = leverage > 1 ? (100 / leverage) * 0.9 : 100
-  const safetyBuffer = (estLiquidationPct / Math.max(sl, 1)).toFixed(1)
+  const safetyBuffer = sl ? `~${(estLiquidationPct / sl).toFixed(1)}x SL` : '—'
 
   return (
     <div 
@@ -72,7 +75,7 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
         </div>
 
         <span className="text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-          R:R 1:{rrRatio}
+          R:R {rrRatio}
         </span>
       </div>
 
@@ -82,7 +85,7 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
           {data.label || "Dynamic Risk & Liquidation Guard"}
         </h4>
         <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono text-slate-400">
-          <span>Position Armor: <span className="text-emerald-400 font-bold">Hard Stop Enabled</span></span>
+          <span>Position Armor: <span className="text-emerald-400 font-bold">{sl ? 'Hard Stop Enabled' : 'Hard Stop —'}</span></span>
         </div>
       </div>
 
@@ -91,11 +94,11 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
         <div className="flex items-center justify-between text-[9px] font-mono mb-1.5">
           <span className="text-rose-600 font-bold flex items-center gap-0.5">
             <TrendingDown className="h-2.5 w-2.5" />
-            Stop Loss -{sl}%
+            Stop Loss {sl ? `-${sl}%` : '—'}
           </span>
           <span className="text-slate-600">Entry: <span className="text-slate-900 font-bold">0.0%</span></span>
           <span className="text-emerald-600 font-bold flex items-center gap-0.5">
-            Take Profit +{tp}%
+            Take Profit {tp ? `+${tp}%` : '—'}
             <TrendingUp className="h-2.5 w-2.5" />
           </span>
         </div>
@@ -105,14 +108,14 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
           {/* Risk Red Zone */}
           <div 
             className="h-full rounded-l-full bg-gradient-to-r from-rose-600 to-rose-400 shadow-xs"
-            style={{ width: `${Math.min(50, Math.max(20, (sl / (sl + tp)) * 100))}%` }}
+            style={{ width: `${slWidth}%` }}
           />
           {/* Neutral Divider */}
           <div className="h-4 w-1 bg-slate-700 rounded-full shadow-xs" />
           {/* Reward Green Zone */}
           <div 
             className="h-full rounded-r-full bg-gradient-to-r from-emerald-500 to-teal-500 shadow-xs"
-            style={{ width: `${Math.min(80, Math.max(50, (tp / (sl + tp)) * 100))}%` }}
+            style={{ width: `${tpWidth}%` }}
           />
         </div>
 
@@ -129,7 +132,7 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
             </span>
           )}
           <span className="rounded bg-slate-100 border border-slate-200 text-slate-700 px-1.5 py-0.5 font-bold">
-            Buffer: ~{safetyBuffer}x SL
+            Buffer: {safetyBuffer}
           </span>
         </div>
       </div>

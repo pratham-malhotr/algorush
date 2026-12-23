@@ -161,7 +161,7 @@ export function OrderBookLadderModal({ arb, isOpen, onClose }: OrderBookLadderMo
             </div>
 
             <div className="rounded-xl border border-accent-green/30 bg-accent-green/10 p-3.5 space-y-1">
-              <span className="text-[10.5px] font-bold uppercase text-accent-green block">Net Realized PnL</span>
+              <span className="text-[10.5px] font-bold uppercase text-accent-green block">Estimated Net PnL</span>
               <span className="font-mono text-lg font-bold text-accent-green">+${simResult.netPnLUsdt} USDT</span>
               <span className="text-[10px] text-accent-green/80 font-bold block">+{simResult.netReturnPct}% Return</span>
             </div>
@@ -183,11 +183,11 @@ export function OrderBookLadderModal({ arb, isOpen, onClose }: OrderBookLadderMo
                 </span>
               ) : (
                 <span className="rounded-full bg-bg-elevated text-text-tertiary border border-bg-border px-2.5 py-0.5 text-[10.5px] font-bold font-mono">
-                  Orderbook Depth
+                  Top-of-book snapshot
                 </span>
               )}
             </div>
-            <span className="text-[11px] font-mono text-text-tertiary">Real Execution Spread</span>
+            <span className="text-[11px] font-mono text-text-tertiary">Observed Quote Spread</span>
           </div>
 
           <div className="grid grid-cols-2 gap-4">

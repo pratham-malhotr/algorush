@@ -8,7 +8,11 @@ import {
   Layers, BarChart3, Activity, Shield, Info, DollarSign,
   TrendingUp, Maximize2, Minimize2, X
 } from 'lucide-react'
-import { ALL_ASSETS, Asset } from '@/lib/constants/assets'
+import { ALL_ASSETS, type Asset } from '@/lib/constants/assets'
+import { formatMarketPrice, formatQuoteVolume, isFreshQuote, normalizeMarketSymbol, spotVenues } from '@/lib/prices/marketQuote'
+import { useSpotQuotes } from '@/lib/prices/useSpotQuotes'
+import { calculateCCI, calculateEMA, calculateMACD, calculateRSI, calculateStochastic, calculateWilliamsR, type OHLCV } from '@/lib/backtester/engine'
+import { useQuery } from '@tanstack/react-query'
 import { useWatchlistStore } from '@/store/useWatchlistStore'
 import { usePaperTradingStore } from '@/store/usePaperTradingStore'
 import { toast } from 'sonner'
@@ -191,102 +195,73 @@ export default function AssetDashboardPage() {
   const params = useParams()
   const router = useRouter()
   const symbolParam = (params.symbol as string) || 'BTC-USDT'
-  const symbolRaw = symbolParam.replace('-', '/')
+  const symbolRaw = normalizeMarketSymbol(symbolParam) ?? symbolParam.toUpperCase()
   const baseAsset = symbolRaw.split('/')[0]
   const tvBase = symbolRaw.replace('/', '')
-
   const { isWatchlisted, addWatchlist, removeWatchlist } = useWatchlistStore()
   const inWatchlist = isWatchlisted(symbolRaw)
   const executeTrade = usePaperTradingStore(state => state.executeTrade)
-
-  // Full Screen Chart Modal View State
   const [isFullScreen, setIsFullScreen] = useState(false)
+  const asset: Asset = ALL_ASSETS.find(item => item.symbol === symbolRaw) ?? { symbol: symbolRaw, name: baseAsset, market: 'CRYPTO' }
+  const { ticker } = useSpotQuotes(symbolRaw)
+  const livePrice = ticker?.price
+  const liveChange = ticker?.change24h
+  const isPositive = (liveChange ?? 0) >= 0
+  const liveVolume = ticker ? formatQuoteVolume(ticker.quoteVolume, symbolRaw) : '—'
+  const profile = useQuery({
+    queryKey: ['market-profile', symbolRaw],
+    queryFn: async ({ signal }) => {
+      const response = await fetch('/api/market-profile?' + new URLSearchParams({ symbol: symbolRaw }), { signal })
+      if (!response.ok) return null
+      return response.json() as Promise<{ rank?: number; marketCap?: number; fullyDiluted?: number; ath?: number; athChange?: number; circulatingSupply?: number; maxSupply?: number }>
+    },
+    staleTime: 120_000,
+  }).data
+  const liveMarketCap = profile?.marketCap === undefined ? '—' : formatQuoteVolume(profile.marketCap, 'BTC/USD')
+  const supplyFormat = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 })
+  const marketVenue = ticker ? spotVenues[ticker.source] : undefined
 
-  // Find asset metadata or generate robust fallback
-  const asset: Asset = useMemo(() => {
-    const found = ALL_ASSETS.find(a => 
-      a.symbol.toLowerCase() === symbolRaw.toLowerCase() || 
-      a.symbol.replace('/', '-').toLowerCase() === symbolParam.toLowerCase()
-    )
-    if (found) return found
+  const history = useQuery({
+    queryKey: ['market-daily-candles', symbolRaw, ticker?.source],
+    enabled: !!ticker,
+    queryFn: async ({ signal }) => {
+      if (!ticker) return []
+      const query = new URLSearchParams({ symbol: symbolRaw, source: ticker.source, interval: '1d', limit: '300' })
+      const response = await fetch('/api/klines?' + query, { signal })
+      if (!response.ok) return []
+      const { candles } = await response.json() as { candles: OHLCV[] }
+      return candles
+    },
+    refetchInterval: 60_000,
+    retry: false,
+  }).data
 
-    return {
-      symbol: symbolRaw,
-      name: baseAsset,
-      market: 'CRYPTO',
-      price: 100.00,
-      change24h: 2.50,
-      marketCap: 1000000000,
-      marketCapFormatted: '$1.00B',
-      fdv: 1200000000,
-      fdvFormatted: '$1.20B',
-      volume24h: 50000000,
-      volume24hFormatted: '$50.0M',
-      circulatingSupply: 10000000,
-      circulatingSupplyFormatted: '10.0M',
-      totalSupply: 12000000,
-      totalSupplyFormatted: '12.0M',
-      ath: 150.00,
-      athChange: -33.3,
-      high24h: 105.00,
-      low24h: 98.00,
-      rank: 99,
-      segment: 'DeFi',
-      marketDominance: 0.05,
-      description: `${baseAsset} decentralized token traded on global spot and derivatives exchanges.`,
-      technicalSummary: {
-        rsi14: 55.4,
-        rsiSignal: 'Neutral',
-        macdSignal: 'Bullish',
-        ema20_50: 'Bullish Cross',
-        overall: 'Buy'
-      }
+  const tech = useMemo(() => {
+    if (!history || history.length < 35) return undefined
+    const closes = history.map(bar => bar.close)
+    const highs = history.map(bar => bar.high)
+    const lows = history.map(bar => bar.low)
+    const rsi14 = calculateRSI(closes, 14).at(-1)!
+    const macd = calculateMACD(closes).histogram.at(-1)!
+    const ema20 = calculateEMA(closes, 20).at(-1)!
+    const ema50 = history.length >= 50 ? calculateEMA(closes, 50).at(-1) : undefined
+    const ema200 = history.length >= 200 ? calculateEMA(closes, 200).at(-1) : undefined
+    const k = calculateStochastic(highs, lows, closes).k.at(-1)
+    const williams = calculateWilliamsR(highs, lows, closes).at(-1)
+    const cci = calculateCCI(highs, lows, closes).at(-1)
+    const bar = history.at(-1)!
+    const pivot = (bar.high + bar.low + bar.close) / 3
+    return { rsi14, macd, ema20, ema50, ema200, k, williams, cci, pivot, s1: 2 * pivot - bar.high, r1: 2 * pivot - bar.low }
+  }, [history])
+
+  function placePaperTrade(side: 'BUY' | 'SELL', amount: number) {
+    if (!ticker || !isFreshQuote(ticker) || !/\/(?:USDT|USDC|FDUSD|USD)$/.test(ticker.symbol)) {
+      toast.error('A fresh USD-quoted spot price is required.')
+      return
     }
-  }, [symbolRaw, symbolParam, baseAsset])
-
-  // Real-time live market ticker state
-  const [liveTicker, setLiveTicker] = useState<{
-    price?: number;
-    change24h?: number;
-    high24h?: number;
-    low24h?: number;
-    volume24h?: number;
-    quoteVolume?: number;
-    volume24hFormatted?: string;
-    marketCap?: number;
-    marketCapFormatted?: string;
-  }>({})
-
-  useEffect(() => {
-    let isMounted = true
-    const fetchLiveAsset = async () => {
-      try {
-        const res = await fetch(`/api/market-tickers?symbol=${encodeURIComponent(symbolRaw)}`)
-        if (res.ok) {
-          const data = await res.json()
-          if (data.success && data.ticker && isMounted) {
-            setLiveTicker(data.ticker)
-          }
-        }
-      } catch {
-        // Fallback to baseline
-      }
-    }
-
-    fetchLiveAsset()
-    const interval = setInterval(fetchLiveAsset, 3000)
-    return () => {
-      isMounted = false
-      clearInterval(interval)
-    }
-  }, [symbolRaw])
-
-  const livePrice = liveTicker.price || asset.price || 100
-  const liveChange = liveTicker.change24h !== undefined ? liveTicker.change24h : (asset.change24h || 0)
-  const isPositive = liveChange >= 0
-  const liveVolume = liveTicker.volume24hFormatted || asset.volume24hFormatted || '$1.0B'
-  const liveMarketCap = liveTicker.marketCapFormatted || asset.marketCapFormatted || '$1.0B'
-  const liveAthChange = asset.ath ? (((livePrice - asset.ath) / asset.ath) * 100).toFixed(1) : (asset.athChange || -10).toFixed(1)
+    executeTrade(side, symbolRaw, amount / ticker.price, ticker.price)
+    toast.success(`Paper ${side} for ${baseAsset} at ${formatMarketPrice(ticker.price, symbolRaw)}`)
+  }
 
   // Keyboard shortcut (Escape to close fullscreen)
   useEffect(() => {
@@ -299,22 +274,11 @@ export default function AssetDashboardPage() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isFullScreen])
 
-  const fullTvSymbol = `BINANCE:${tvBase}`
-
-  const tech = asset.technicalSummary || {
-    rsi14: 61.4,
-    rsiSignal: 'Neutral',
-    macdSignal: 'Bullish',
-    ema20_50: 'Bullish Cross',
-    overall: 'Strong Buy'
-  }
-
-  const ema20 = livePrice * 0.985
-  const ema50 = livePrice * 0.962
-  const ema200 = livePrice * 0.895
-  const pivotP = livePrice * 0.995
-  const pivotR1 = livePrice * 1.025
-  const pivotS1 = livePrice * 0.975
+  const tvVenue = ticker?.source === 'gate_spot' ? 'GATEIO' : marketVenue?.toUpperCase()
+  const fullTvSymbol = `${tvVenue ?? 'BINANCE'}:${tvBase}`
+  const aboveAverage = (ema?: number) => livePrice === undefined || ema === undefined ? '—' : livePrice >= ema ? 'Above' : 'Below'
+  const techBias = !tech || livePrice === undefined ? '—' : livePrice >= tech.ema20 && tech.macd > 0 ? 'Buy' : livePrice <= tech.ema20 && tech.macd < 0 ? 'Sell' : 'Neutral'
+  const oscillator = (value: number | undefined, places = 1) => value === undefined ? '—' : value.toFixed(places)
 
   return (
     <div className="flex min-h-[calc(100vh-64px)] w-full flex-col bg-bg-base p-6 lg:p-8 overflow-y-auto text-text-primary">
@@ -348,10 +312,10 @@ export default function AssetDashboardPage() {
                   {symbolRaw}
                 </span>
                 <span className="font-mono text-sm font-black text-gray-900 ml-2">
-                  ${livePrice.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  {formatMarketPrice(livePrice, symbolRaw)}
                 </span>
                 <span className={`text-xs font-bold px-2 py-0.5 rounded font-mono ${isPositive ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'}`}>
-                  {isPositive ? '+' : ''}{liveChange.toFixed(2)}%
+                  {liveChange === undefined ? '—' : `${isPositive ? '+' : ''}${liveChange.toFixed(2)}%`}
                 </span>
               </div>
             </div>
@@ -359,19 +323,13 @@ export default function AssetDashboardPage() {
             {/* Right: Quick Sandbox Execution & Close */}
             <div className="flex items-center gap-2.5">
               <button 
-                onClick={() => {
-                  executeTrade('BUY', symbolRaw, +(1000 / livePrice).toFixed(4), livePrice)
-                  toast.success(`⚡ Sandbox BUY order placed: ${(1000 / livePrice).toFixed(4)} ${baseAsset} @ $${livePrice}`)
-                }}
+                onClick={() => placePaperTrade('BUY', 1000)}
                 className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-sm"
               >
                 ⚡ Buy $1k
               </button>
               <button 
-                onClick={() => {
-                  executeTrade('SELL', symbolRaw, +(1000 / livePrice).toFixed(4), livePrice)
-                  toast.success(`⚡ Sandbox SHORT order placed: ${(1000 / livePrice).toFixed(4)} ${baseAsset} @ $${livePrice}`)
-                }}
+                onClick={() => placePaperTrade('SELL', 1000)}
                 className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-all shadow-sm"
               >
                 ⚡ Short $1k
@@ -390,7 +348,7 @@ export default function AssetDashboardPage() {
           {/* Fullscreen Main Chart View Area (Clean White Background) */}
           <div className="flex-1 w-full relative flex flex-col overflow-hidden bg-white">
             <div className="w-full h-full flex-1 bg-white">
-              <TradingViewAdvancedChart symbol={fullTvSymbol} isFullScreen={true} />
+              {ticker && <TradingViewAdvancedChart symbol={fullTvSymbol} isFullScreen={true} />}
             </div>
           </div>
 
@@ -434,7 +392,7 @@ export default function AssetDashboardPage() {
                 {asset.name}
               </h1>
               <span className="font-mono text-sm font-bold text-text-tertiary bg-bg-elevated px-2.5 py-0.5 rounded-lg border border-bg-border">
-                {symbolRaw}
+                {symbolRaw} · {formatMarketPrice(livePrice, symbolRaw)}
               </span>
               {asset.rank && (
                 <span className="text-xs font-bold text-amber-600 bg-amber-500/10 border border-amber-500/20 px-2.5 py-0.5 rounded-full">
@@ -483,7 +441,7 @@ export default function AssetDashboardPage() {
 
         {/* Top Banner (TradingView Symbol Info Widget) */}
         <div className="w-full bg-bg-surface rounded-2xl border border-bg-border overflow-hidden shadow-sm px-4 py-2">
-          <SymbolInfoWidget symbol={fullTvSymbol} />
+          {ticker ? <SymbolInfoWidget symbol={fullTvSymbol} /> : <div className="min-h-[64px]" aria-label="Spot quote unavailable" />}
         </div>
 
         {/* 8-Card Market Cap & Valuation Information Grid */}
@@ -494,13 +452,13 @@ export default function AssetDashboardPage() {
             <span className="text-base font-mono font-black text-text-primary mt-1">
               {liveMarketCap}
             </span>
-            <span className="text-[10px] text-text-secondary mt-0.5">Rank #{asset.rank || 1}</span>
+            <span className="text-[10px] text-text-secondary mt-0.5">Rank #{profile?.rank ?? '—'}</span>
           </div>
 
           <div className="p-4 rounded-2xl border border-bg-border bg-bg-surface flex flex-col shadow-sm">
             <span className="text-[11px] uppercase tracking-wider text-text-tertiary font-bold">FDV Valuation</span>
             <span className="text-base font-mono font-black text-text-primary mt-1">
-              {asset.totalSupply ? `$${((asset.totalSupply * livePrice) / 1e9).toFixed(2)}B` : liveMarketCap}
+              {profile?.fullyDiluted === undefined ? '—' : formatQuoteVolume(profile.fullyDiluted, 'BTC/USD')}
             </span>
             <span className="text-[10px] text-text-secondary mt-0.5">Fully Diluted</span>
           </div>
@@ -510,13 +468,13 @@ export default function AssetDashboardPage() {
             <span className="text-base font-mono font-black text-text-primary mt-1">
               {liveVolume}
             </span>
-            <span className="text-[10px] text-text-secondary mt-0.5">Global Trading</span>
+            <span className="text-[10px] text-text-secondary mt-0.5">{marketVenue ? marketVenue + ' Spot' : '—'}</span>
           </div>
 
           <div className="p-4 rounded-2xl border border-bg-border bg-bg-surface flex flex-col shadow-sm">
             <span className="text-[11px] uppercase tracking-wider text-text-tertiary font-bold">Market Dominance</span>
             <span className="text-base font-mono font-black text-accent-blue mt-1">
-              {(asset.marketDominance || 54.8).toFixed(2)}%
+              —
             </span>
             <span className="text-[10px] text-text-secondary mt-0.5">Total Share</span>
           </div>
@@ -524,18 +482,18 @@ export default function AssetDashboardPage() {
           <div className="p-4 rounded-2xl border border-bg-border bg-bg-surface flex flex-col shadow-sm">
             <span className="text-[11px] uppercase tracking-wider text-text-tertiary font-bold">Circulating Supply</span>
             <span className="text-base font-mono font-black text-text-primary mt-1">
-              {asset.circulatingSupplyFormatted || '19.75M'}
+              {profile?.circulatingSupply === undefined ? '—' : supplyFormat.format(profile.circulatingSupply)}
             </span>
-            <span className="text-[10px] text-text-secondary mt-0.5">Max: {asset.totalSupplyFormatted || '21.00M'}</span>
+            <span className="text-[10px] text-text-secondary mt-0.5">Max: {profile?.maxSupply === undefined ? '—' : supplyFormat.format(profile.maxSupply)}</span>
           </div>
 
           <div className="p-4 rounded-2xl border border-bg-border bg-bg-surface flex flex-col shadow-sm">
             <span className="text-[11px] uppercase tracking-wider text-text-tertiary font-bold">All-Time High</span>
             <span className="text-base font-mono font-black text-text-primary mt-1">
-              ${(asset.ath || livePrice * 1.2).toLocaleString()}
+              {formatMarketPrice(profile?.ath, 'BTC/USD')}
             </span>
-            <span className={`text-[10px] font-bold mt-0.5 ${parseFloat(liveAthChange) >= 0 ? 'text-accent-green' : 'text-accent-red'}`}>
-              {parseFloat(liveAthChange) >= 0 ? '+' : ''}{liveAthChange}%
+            <span className={`text-[10px] font-bold mt-0.5 ${(profile?.athChange ?? 0) >= 0 ? 'text-accent-green' : 'text-accent-red'}`}>
+              {profile?.athChange === undefined ? '—' : `${profile.athChange >= 0 ? '+' : ''}${profile.athChange.toFixed(1)}%`}
             </span>
           </div>
 
@@ -549,10 +507,10 @@ export default function AssetDashboardPage() {
 
           <div className="p-4 rounded-2xl border border-bg-border bg-bg-surface flex flex-col shadow-sm">
             <span className="text-[11px] uppercase tracking-wider text-text-tertiary font-bold">Technical Bias</span>
-            <span className={`text-base font-black mt-1 ${tech.overall === 'Strong Buy' || tech.overall === 'Buy' ? 'text-accent-green' : tech.overall === 'Neutral' ? 'text-amber-500' : 'text-accent-red'}`}>
-              {tech.overall}
+            <span className={`text-base font-black mt-1 ${techBias === 'Buy' ? 'text-accent-green' : techBias === 'Neutral' ? 'text-amber-500' : 'text-accent-red'}`}>
+              {techBias}
             </span>
-            <span className="text-[10px] text-text-secondary mt-0.5">RSI: {tech.rsi14.toFixed(1)}</span>
+            <span className="text-[10px] text-text-secondary mt-0.5">RSI: {oscillator(tech?.rsi14)}</span>
           </div>
 
         </div>
@@ -571,7 +529,7 @@ export default function AssetDashboardPage() {
                   <span className="text-xs font-bold text-text-primary">Interactive Candlestick Chart</span>
                 </div>
                 <span className="text-[11px] font-mono text-text-tertiary bg-bg-elevated px-2 py-0.5 rounded border border-bg-border">
-                  1D • Binance Feed
+                  1D • {marketVenue ?? 'Feed unavailable'}
                 </span>
               </div>
 
@@ -588,7 +546,7 @@ export default function AssetDashboardPage() {
 
             {/* Main Chart Box */}
             <div className="flex-1 rounded-2xl border border-bg-border overflow-hidden bg-bg-surface shadow-sm p-2">
-              <TradingViewAdvancedChart symbol={fullTvSymbol} />
+              {ticker ? <TradingViewAdvancedChart symbol={fullTvSymbol} /> : <div className="min-h-[540px]" aria-label="Spot chart unavailable" />}
             </div>
           </div>
 
@@ -646,36 +604,30 @@ export default function AssetDashboardPage() {
               <div className="flex justify-between items-center py-1.5 border-b border-bg-border/50">
                 <span className="text-text-tertiary">Circulating Ratio</span>
                 <span className="font-bold text-accent-green">
-                  {asset.totalSupply && asset.circulatingSupply ? `${((asset.circulatingSupply / asset.totalSupply) * 100).toFixed(1)}% Circulating` : '94.0% Circulating'}
+                  {profile?.maxSupply && profile.circulatingSupply ? `${(profile.circulatingSupply / profile.maxSupply * 100).toFixed(1)}% Circulating` : '—'}
                 </span>
               </div>
               <div className="flex justify-between items-center py-1.5 border-b border-bg-border/50">
                 <span className="text-text-tertiary">Volume / MCap Ratio</span>
                 <span className="font-bold text-text-primary">
-                  {asset.marketCap && asset.volume24h ? `${((asset.volume24h / asset.marketCap) * 100).toFixed(2)}% (Deep Liquidity)` : '2.62%'}
+                  {profile?.marketCap && ticker && symbolRaw.endsWith('/USDT') ? `${(ticker.quoteVolume / profile.marketCap * 100).toFixed(2)}%` : '—'}
                 </span>
               </div>
               <div className="flex justify-between items-center py-1.5 border-b border-bg-border/50">
                 <span className="text-text-tertiary">Settlement Base</span>
-                <span className="font-bold text-text-primary">USDT Tether Perpetual</span>
+                <span className="font-bold text-text-primary">{symbolRaw.split('/')[1] ?? '—'} Spot</span>
               </div>
             </div>
 
             <div className="mt-2 flex gap-2">
               <button 
-                onClick={() => {
-                  executeTrade('BUY', symbolRaw, +(500 / livePrice).toFixed(4), livePrice)
-                  toast.success(`⚡ Sandbox order placed: BUY ${(500 / livePrice).toFixed(4)} ${baseAsset} @ $${livePrice}`)
-                }}
+                onClick={() => placePaperTrade('BUY', 500)}
                 className="flex-1 py-2.5 rounded-xl border border-accent-green/30 bg-accent-green/10 text-accent-green text-xs font-bold hover:bg-accent-green/20 transition-all text-center"
               >
                 Quick Sandbox BUY
               </button>
               <button 
-                onClick={() => {
-                  executeTrade('SELL', symbolRaw, +(500 / livePrice).toFixed(4), livePrice)
-                  toast.success(`⚡ Sandbox order placed: SHORT ${(500 / livePrice).toFixed(4)} ${baseAsset} @ $${livePrice}`)
-                }}
+                onClick={() => placePaperTrade('SELL', 500)}
                 className="flex-1 py-2.5 rounded-xl border border-accent-red/30 bg-accent-red/10 text-accent-red text-xs font-bold hover:bg-accent-red/20 transition-all text-center"
               >
                 Quick Sandbox SHORT
@@ -691,7 +643,7 @@ export default function AssetDashboardPage() {
                 Key Technical Oscillators
               </div>
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-accent-green/10 text-accent-green font-mono">
-                {tech.overall}
+                {techBias}
               </span>
             </div>
 
@@ -699,9 +651,9 @@ export default function AssetDashboardPage() {
               <div className="flex justify-between items-center p-2.5 rounded-xl bg-bg-elevated/60 border border-bg-border">
                 <span className="text-text-secondary">RSI (14 Period)</span>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-text-primary">{tech.rsi14.toFixed(1)}</span>
+                  <span className="font-bold text-text-primary">{oscillator(tech?.rsi14)}</span>
                   <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-blue/10 text-accent-blue">
-                    {tech.rsiSignal}
+                    {tech ? tech.rsi14 < 30 ? 'Oversold' : tech.rsi14 > 70 ? 'Overbought' : 'Neutral' : '—'}
                   </span>
                 </div>
               </div>
@@ -709,9 +661,9 @@ export default function AssetDashboardPage() {
               <div className="flex justify-between items-center p-2.5 rounded-xl bg-bg-elevated/60 border border-bg-border">
                 <span className="text-text-secondary">MACD Signal</span>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-text-primary">+14.2</span>
+                  <span className="font-bold text-text-primary">{oscillator(tech?.macd)}</span>
                   <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-green/10 text-accent-green">
-                    Bullish Cross
+                    {tech ? tech.macd >= 0 ? 'Above Signal' : 'Below Signal' : '—'}
                   </span>
                 </div>
               </div>
@@ -719,9 +671,9 @@ export default function AssetDashboardPage() {
               <div className="flex justify-between items-center p-2.5 rounded-xl bg-bg-elevated/60 border border-bg-border">
                 <span className="text-text-secondary">Stochastic %K</span>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-text-primary">64.5</span>
+                  <span className="font-bold text-text-primary">{oscillator(tech?.k)}</span>
                   <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-blue/10 text-accent-blue">
-                    Neutral
+                    {tech?.k === undefined ? '—' : tech.k > 80 ? 'Overbought' : tech.k < 20 ? 'Oversold' : 'Neutral'}
                   </span>
                 </div>
               </div>
@@ -729,9 +681,9 @@ export default function AssetDashboardPage() {
               <div className="flex justify-between items-center p-2.5 rounded-xl bg-bg-elevated/60 border border-bg-border">
                 <span className="text-text-secondary">Williams %R (14)</span>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-text-primary">-28.4</span>
+                  <span className="font-bold text-text-primary">{oscillator(tech?.williams)}</span>
                   <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-green/10 text-accent-green">
-                    Accumulation
+                    {tech?.williams === undefined ? '—' : tech.williams > -20 ? 'Overbought' : tech.williams < -80 ? 'Oversold' : 'Neutral'}
                   </span>
                 </div>
               </div>
@@ -739,9 +691,9 @@ export default function AssetDashboardPage() {
               <div className="flex justify-between items-center p-2.5 rounded-xl bg-bg-elevated/60 border border-bg-border">
                 <span className="text-text-secondary">CCI (20)</span>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-text-primary">+82.4</span>
+                  <span className="font-bold text-text-primary">{oscillator(tech?.cci)}</span>
                   <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-green/10 text-accent-green">
-                    Buy
+                    {tech?.cci === undefined ? '—' : tech.cci > 100 ? 'Above +100' : tech.cci < -100 ? 'Below -100' : 'Neutral'}
                   </span>
                 </div>
               </div>
@@ -759,32 +711,32 @@ export default function AssetDashboardPage() {
               <div className="flex justify-between items-center p-2.5 rounded-xl bg-bg-elevated/60 border border-bg-border">
                 <span className="text-text-secondary">EMA 20</span>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-text-primary">${ema20.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
-                  <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-green/10 text-accent-green">Above</span>
+                  <span className="font-bold text-text-primary">{formatMarketPrice(tech?.ema20, symbolRaw)}</span>
+                  <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-green/10 text-accent-green">{aboveAverage(tech?.ema20)}</span>
                 </div>
               </div>
 
               <div className="flex justify-between items-center p-2.5 rounded-xl bg-bg-elevated/60 border border-bg-border">
                 <span className="text-text-secondary">EMA 50</span>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-text-primary">${ema50.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
-                  <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-green/10 text-accent-green">Above</span>
+                  <span className="font-bold text-text-primary">{formatMarketPrice(tech?.ema50, symbolRaw)}</span>
+                  <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-green/10 text-accent-green">{aboveAverage(tech?.ema50)}</span>
                 </div>
               </div>
 
               <div className="flex justify-between items-center p-2.5 rounded-xl bg-bg-elevated/60 border border-bg-border">
                 <span className="text-text-secondary">EMA 200</span>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-text-primary">${ema200.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
-                  <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-green/10 text-accent-green">Golden Cross</span>
+                  <span className="font-bold text-text-primary">{formatMarketPrice(tech?.ema200, symbolRaw)}</span>
+                  <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-accent-green/10 text-accent-green">{aboveAverage(tech?.ema200)}</span>
                 </div>
               </div>
 
               <div className="p-3 rounded-xl bg-bg-elevated/40 border border-bg-border mt-0.5">
                 <div className="flex justify-between text-[11px] mb-1 font-bold">
-                  <span className="text-accent-red">S1: ${pivotS1.toFixed(1)}</span>
-                  <span className="text-text-tertiary">Pivot: ${pivotP.toFixed(1)}</span>
-                  <span className="text-accent-green">R1: ${pivotR1.toFixed(1)}</span>
+                  <span className="text-accent-red">S1: {formatMarketPrice(tech?.s1, symbolRaw)}</span>
+                  <span className="text-text-tertiary">Pivot: {formatMarketPrice(tech?.pivot, symbolRaw)}</span>
+                  <span className="text-accent-green">R1: {formatMarketPrice(tech?.r1, symbolRaw)}</span>
                 </div>
                 <div className="h-1.5 w-full bg-bg-base rounded-full overflow-hidden flex">
                   <div className="w-1/2 bg-accent-red/40" />

@@ -3,6 +3,7 @@
 import * as React from "react"
 import { X, Key, ShieldCheck, CheckCircle2, AlertTriangle, Cpu, Wallet, QrCode, RefreshCw, Trash2, ArrowRight, Sparkles, Search, SlidersHorizontal, Layers, Activity, Zap, Check } from "lucide-react"
 import { useExchangeStore, ExchangeId } from "@/store/useExchangeStore"
+import { exchangeConnectors, isConnectableExchange } from '@/lib/exchanges/connectionTypes'
 import { ConnectButton } from "@rainbow-me/rainbowkit"
 import { toast } from "sonner"
 
@@ -15,74 +16,72 @@ export interface ExchangeDefinition {
   category: "CEX" | "DEX" | "Futures & Options" | "Regional";
   iconBg: string;
   popular?: boolean;
-  fastSyncSupported?: boolean;
-  estPingMs: number;
 }
 
 export const ALL_EXCHANGES: ExchangeDefinition[] = [
-  { id: "binance", name: "Binance", tag: "Spot & USDT-M Futures", category: "CEX", iconBg: "bg-[#F3BA2F]/20 text-[#F3BA2F]", popular: true, fastSyncSupported: true, estPingMs: 12 },
-  { id: "lbank", name: "LBank", tag: "Spot & Futures Pro", category: "CEX", iconBg: "bg-[#0052FF]/20 text-[#0052FF]", popular: true, fastSyncSupported: true, estPingMs: 15 },
-  { id: "okx", name: "OKX", tag: "Unified Margin & Web3", category: "CEX", iconBg: "bg-white/20 text-white", popular: true, fastSyncSupported: true, estPingMs: 14 },
-  { id: "bybit", name: "Bybit", tag: "USDT Perpetual & Options", category: "Futures & Options", iconBg: "bg-[#FFB11A]/20 text-[#FFB11A]", popular: true, fastSyncSupported: true, estPingMs: 16 },
-  { id: "gateio", name: "Gate.io", tag: "Futures & Startup Spot", category: "CEX", iconBg: "bg-[#00C087]/20 text-[#00C087]", popular: true, fastSyncSupported: true, estPingMs: 18 },
-  { id: "bitget", name: "Bitget", tag: "Copy Trading & Futures", category: "Futures & Options", iconBg: "bg-[#00F0FF]/20 text-[#00F0FF]", popular: true, fastSyncSupported: true, estPingMs: 17 },
-  { id: "kucoin", name: "KuCoin", tag: "Spot & Trading Bots", category: "CEX", iconBg: "bg-[#24AE8F]/20 text-[#24AE8F]", popular: true, fastSyncSupported: true, estPingMs: 19 },
-  { id: "mexc", name: "MEXC Global", tag: "200x High Leverage", category: "Futures & Options", iconBg: "bg-[#1890FF]/20 text-[#1890FF]", popular: true, fastSyncSupported: true, estPingMs: 15 },
-  { id: "hyperliquid", name: "Hyperliquid", tag: "Decentralized L1 Perps", category: "DEX", iconBg: "bg-[#805AD5]/20 text-[#805AD5]", popular: true, fastSyncSupported: true, estPingMs: 8 },
-  { id: "coinbase", name: "Coinbase Advanced", tag: "Institutional Fiat Spot", category: "CEX", iconBg: "bg-[#0052FF]/20 text-[#0052FF]", popular: true, fastSyncSupported: true, estPingMs: 22 },
-  { id: "kraken", name: "Kraken Pro", tag: "Futures & Margin Trading", category: "CEX", iconBg: "bg-[#5841D8]/20 text-[#5841D8]", popular: true, fastSyncSupported: true, estPingMs: 20 },
-  { id: "cryptocom", name: "Crypto.com Exchange", tag: "Institutional Derivatives", category: "CEX", iconBg: "bg-[#002D74]/30 text-[#4C82FB]", popular: true, fastSyncSupported: true, estPingMs: 24 },
-  { id: "htx", name: "HTX (Huobi)", tag: "Global Spot & Perps", category: "CEX", iconBg: "bg-[#02A6F2]/20 text-[#02A6F2]", fastSyncSupported: true, estPingMs: 21 },
-  { id: "bitfinex", name: "Bitfinex", tag: "Margin & Liquidity Pools", category: "CEX", iconBg: "bg-[#13B980]/20 text-[#13B980]", fastSyncSupported: true, estPingMs: 25 },
-  { id: "phemex", name: "Phemex", tag: "Derivatives & Zero-Fee Spot", category: "Futures & Options", iconBg: "bg-[#F3BA2F]/20 text-[#F3BA2F]", fastSyncSupported: true, estPingMs: 18 },
-  { id: "deribit", name: "Deribit", tag: "BTC & ETH Options & Perps", category: "Futures & Options", iconBg: "bg-[#00C087]/20 text-[#00C087]", popular: true, fastSyncSupported: true, estPingMs: 11 },
-  { id: "upbit", name: "Upbit", tag: "Korea KRW Fiat Gateway", category: "Regional", iconBg: "bg-[#093687]/30 text-[#2B6EEA]", popular: true, fastSyncSupported: true, estPingMs: 28 },
-  { id: "bingx", name: "BingX", tag: "Social & Copy Trading", category: "CEX", iconBg: "bg-[#2563EB]/20 text-[#2563EB]", fastSyncSupported: true, estPingMs: 19 },
-  { id: "coinex", name: "CoinEx", tag: "AMM Spot & Futures", category: "CEX", iconBg: "bg-[#10B981]/20 text-[#10B981]", fastSyncSupported: true, estPingMs: 23 },
-  { id: "whitebit", name: "WhiteBIT", tag: "EU Regulated Exchange", category: "CEX", iconBg: "bg-[#F59E0B]/20 text-[#F59E0B]", fastSyncSupported: true, estPingMs: 22 },
-  { id: "bitstamp", name: "Bitstamp", tag: "EU/US Fiat Spot Hub", category: "CEX", iconBg: "bg-[#22C55E]/20 text-[#22C55E]", fastSyncSupported: true, estPingMs: 26 },
-  { id: "poloniex", name: "Poloniex", tag: "Legacy Spot & Margin", category: "CEX", iconBg: "bg-[#06B6D4]/20 text-[#06B6D4]", fastSyncSupported: true, estPingMs: 24 },
-  { id: "gemini", name: "Gemini", tag: "Gemini ActiveTrader API", category: "CEX", iconBg: "bg-[#00D2FF]/20 text-[#00D2FF]", fastSyncSupported: true, estPingMs: 23 },
-  { id: "dydx", name: "dYdX v4", tag: "Cosmos Decentralized Perps", category: "DEX", iconBg: "bg-[#6966FF]/20 text-[#6966FF]", popular: true, fastSyncSupported: true, estPingMs: 9 },
-  { id: "jupiter", name: "Jupiter DEX", tag: "Solana Perps & Aggregator", category: "DEX", iconBg: "bg-[#C7F284]/20 text-[#95D826]", popular: true, fastSyncSupported: true, estPingMs: 10 },
-  { id: "raydium", name: "Raydium", tag: "Solana CLMM Automated Market", category: "DEX", iconBg: "bg-[#8B5CF6]/20 text-[#A78BFA]", fastSyncSupported: true, estPingMs: 12 },
-  { id: "uniswap", name: "Uniswap v3/v4", tag: "Ethereum & L2 Liquidity", category: "DEX", iconBg: "bg-[#FF007A]/20 text-[#FF007A]", popular: true, fastSyncSupported: true, estPingMs: 14 },
-  { id: "pancakeswap", name: "PancakeSwap", tag: "BNB & Multi-chain DEX", category: "DEX", iconBg: "bg-[#D1884F]/20 text-[#F3BA2F]", fastSyncSupported: true, estPingMs: 16 },
-  { id: "apex", name: "ApeX Pro", tag: "Non-custodial zkRollup Perps", category: "DEX", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]", fastSyncSupported: true, estPingMs: 13 },
-  { id: "backpack", name: "Backpack Exchange", tag: "Solana Ecosystem CEX", category: "CEX", iconBg: "bg-[#EF4444]/20 text-[#EF4444]", fastSyncSupported: true, estPingMs: 15 },
-  { id: "woox", name: "WOO X", tag: "Zero-Fee Liquidity Engine", category: "CEX", iconBg: "bg-[#38BDF8]/20 text-[#38BDF8]", fastSyncSupported: true, estPingMs: 17 },
-  { id: "bitmart", name: "BitMart", tag: "Altcoin Spot & Futures", category: "CEX", iconBg: "bg-[#06B6D4]/20 text-[#06B6D4]", fastSyncSupported: true, estPingMs: 21 },
-  { id: "xt", name: "XT.com", tag: "Social Infrastructure Exchange", category: "CEX", iconBg: "bg-[#84CC16]/20 text-[#84CC16]", fastSyncSupported: true, estPingMs: 25 },
-  { id: "tapbit", name: "Tapbit", tag: "High-Speed Perpetual Venue", category: "Futures & Options", iconBg: "bg-[#F97316]/20 text-[#F97316]", fastSyncSupported: true, estPingMs: 19 },
-  { id: "pionex", name: "Pionex", tag: "Built-in Grid & Martingale Bots", category: "CEX", iconBg: "bg-[#06B6D4]/20 text-[#06B6D4]", fastSyncSupported: true, estPingMs: 20 },
-  { id: "coincall", name: "Coincall", tag: "Crypto Options & Derivatives", category: "Futures & Options", iconBg: "bg-[#A855F7]/20 text-[#A855F7]", fastSyncSupported: true, estPingMs: 16 },
-  { id: "blofin", name: "BloFin", tag: "Futures & Copy Trading Pro", category: "Futures & Options", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]", fastSyncSupported: true, estPingMs: 18 },
-  { id: "paradex", name: "Paradex", tag: "Starknet Zero-Gas Perps", category: "DEX", iconBg: "bg-[#EC4899]/20 text-[#EC4899]", fastSyncSupported: true, estPingMs: 12 },
-  { id: "vertex", name: "Vertex Protocol", tag: "Arbitrum Orderbook & AMM", category: "DEX", iconBg: "bg-[#10B981]/20 text-[#10B981]", fastSyncSupported: true, estPingMs: 11 },
-  { id: "gmx", name: "GMX", tag: "Arbitrum & Avalanche GLP/GM", category: "DEX", iconBg: "bg-[#3B82F6]/20 text-[#60A5FA]", fastSyncSupported: true, estPingMs: 15 },
-  { id: "orderly", name: "Orderly Network", tag: "Omnichain Liquidity Layer", category: "DEX", iconBg: "bg-[#6366F1]/20 text-[#818CF8]", fastSyncSupported: true, estPingMs: 14 },
-  { id: "synfutures", name: "SynFutures v3", tag: "Oyster AMM Synthetic Perps", category: "DEX", iconBg: "bg-[#F43F5E]/20 text-[#F43F5E]", fastSyncSupported: true, estPingMs: 16 },
-  { id: "drift", name: "Drift Protocol", tag: "Solana Derivatives & Cross-Margin", category: "DEX", iconBg: "bg-[#14B8A6]/20 text-[#2DD4BF]", fastSyncSupported: true, estPingMs: 9 },
-  { id: "zetamarkets", name: "Zeta Markets", tag: "Solana Options & Futures DEX", category: "Futures & Options", iconBg: "bg-[#F59E0B]/20 text-[#FBBF24]", fastSyncSupported: true, estPingMs: 10 },
-  { id: "bluefin", name: "Bluefin", tag: "Sui Network Decentralized Perps", category: "DEX", iconBg: "bg-[#0EA5E9]/20 text-[#38BDF8]", fastSyncSupported: true, estPingMs: 13 },
-  { id: "aevo", name: "Aevo", tag: "Options & Perps L2 Rollup", category: "Futures & Options", iconBg: "bg-[#8B5CF6]/20 text-[#C084FC]", fastSyncSupported: true, estPingMs: 12 },
-  { id: "helix", name: "Helix (Injective)", tag: "Zero-Gas Orderbook DEX", category: "DEX", iconBg: "bg-[#06B6D4]/20 text-[#22D3EE]", fastSyncSupported: true, estPingMs: 11 },
-  { id: "robinhood", name: "Robinhood Crypto", tag: "US Commission-Free Spot", category: "Regional", iconBg: "bg-[#22C55E]/20 text-[#22C55E]", fastSyncSupported: true, estPingMs: 32 },
-  { id: "revolut", name: "Revolut Crypto", tag: "UK & European Fiat Gateway", category: "Regional", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]", fastSyncSupported: true, estPingMs: 30 },
-  { id: "bitflyer", name: "bitFlyer", tag: "Japan JPY Spot & FX", category: "Regional", iconBg: "bg-[#EF4444]/20 text-[#EF4444]", fastSyncSupported: true, estPingMs: 29 },
-  { id: "mercadobitcoin", name: "Mercado Bitcoin", tag: "Brazil BRL Fiat Exchange", category: "Regional", iconBg: "bg-[#F97316]/20 text-[#F97316]", fastSyncSupported: true, estPingMs: 35 },
-  { id: "bithumb", name: "Bithumb", tag: "Korea KRW Major Exchange", category: "Regional", iconBg: "bg-[#EAB308]/20 text-[#EAB308]", fastSyncSupported: true, estPingMs: 27 },
-  { id: "coinone", name: "Coinone", tag: "Korea KRW Compliance Hub", category: "Regional", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]", fastSyncSupported: true, estPingMs: 31 },
-  { id: "bitvavo", name: "Bitvavo", tag: "Netherlands EUR Fiat Hub", category: "Regional", iconBg: "bg-[#10B981]/20 text-[#10B981]", fastSyncSupported: true, estPingMs: 22 },
-  { id: "indodax", name: "Indodax", tag: "Indonesia IDR Spot Market", category: "Regional", iconBg: "bg-[#06B6D4]/20 text-[#06B6D4]", fastSyncSupported: true, estPingMs: 38 },
-  { id: "wazirx", name: "WazirX", tag: "India INR Crypto Exchange", category: "Regional", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]", fastSyncSupported: true, estPingMs: 34 },
-  { id: "coindcx", name: "CoinDCX Pro", tag: "India INR Futures & Spot", category: "Regional", iconBg: "bg-[#8B5CF6]/20 text-[#8B5CF6]", fastSyncSupported: true, estPingMs: 33 },
-  { id: "coinswitch", name: "CoinSwitch PRO", tag: "India Institutional Liquidity", category: "Regional", iconBg: "bg-[#10B981]/20 text-[#10B981]", fastSyncSupported: true, estPingMs: 36 },
-  { id: "coinspot", name: "CoinSpot", tag: "Australia AUD Fiat Gateway", category: "Regional", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]", fastSyncSupported: true, estPingMs: 37 },
-  { id: "bitso", name: "Bitso", tag: "LATAM Fiat Remittance & Spot", category: "Regional", iconBg: "bg-[#8B5CF6]/20 text-[#8B5CF6]", fastSyncSupported: true, estPingMs: 34 },
-  { id: "hitbtc", name: "HitBTC", tag: "High-Speed API Spot", category: "CEX", iconBg: "bg-[#F97316]/20 text-[#F97316]", fastSyncSupported: true, estPingMs: 27 },
-  { id: "probit", name: "ProBit Global", tag: "Global IEO & Altcoin Spot", category: "CEX", iconBg: "bg-[#06B6D4]/20 text-[#06B6D4]", fastSyncSupported: true, estPingMs: 28 },
-  { id: "web3_wallet", name: "Web3 Wallet (DEX)", tag: "MetaMask / Phantom / Rainbow", category: "DEX", iconBg: "bg-accent-blue/20 text-accent-blue", popular: true, fastSyncSupported: true, estPingMs: 5 },
+  { id: "binance", name: "Binance", tag: "Spot & USDT-M Futures", category: "CEX", iconBg: "bg-[#F3BA2F]/20 text-[#F3BA2F]", popular: true },
+  { id: "lbank", name: "LBank", tag: "Spot & Futures Pro", category: "CEX", iconBg: "bg-[#0052FF]/20 text-[#0052FF]", popular: true },
+  { id: "okx", name: "OKX", tag: "Unified Margin & Web3", category: "CEX", iconBg: "bg-white/20 text-white", popular: true },
+  { id: "bybit", name: "Bybit", tag: "USDT Perpetual & Options", category: "Futures & Options", iconBg: "bg-[#FFB11A]/20 text-[#FFB11A]", popular: true },
+  { id: "gateio", name: "Gate.io", tag: "Futures & Startup Spot", category: "CEX", iconBg: "bg-[#00C087]/20 text-[#00C087]", popular: true },
+  { id: "bitget", name: "Bitget", tag: "Copy Trading & Futures", category: "Futures & Options", iconBg: "bg-[#00F0FF]/20 text-[#00F0FF]", popular: true },
+  { id: "kucoin", name: "KuCoin", tag: "Spot & Trading Bots", category: "CEX", iconBg: "bg-[#24AE8F]/20 text-[#24AE8F]", popular: true },
+  { id: "mexc", name: "MEXC Global", tag: "200x High Leverage", category: "Futures & Options", iconBg: "bg-[#1890FF]/20 text-[#1890FF]", popular: true },
+  { id: "hyperliquid", name: "Hyperliquid", tag: "Decentralized L1 Perps", category: "DEX", iconBg: "bg-[#805AD5]/20 text-[#805AD5]", popular: true },
+  { id: "coinbase", name: "Coinbase Advanced", tag: "Institutional Fiat Spot", category: "CEX", iconBg: "bg-[#0052FF]/20 text-[#0052FF]", popular: true },
+  { id: "kraken", name: "Kraken Pro", tag: "Futures & Margin Trading", category: "CEX", iconBg: "bg-[#5841D8]/20 text-[#5841D8]", popular: true },
+  { id: "cryptocom", name: "Crypto.com Exchange", tag: "Institutional Derivatives", category: "CEX", iconBg: "bg-[#002D74]/30 text-[#4C82FB]", popular: true },
+  { id: "htx", name: "HTX (Huobi)", tag: "Global Spot & Perps", category: "CEX", iconBg: "bg-[#02A6F2]/20 text-[#02A6F2]" },
+  { id: "bitfinex", name: "Bitfinex", tag: "Margin & Liquidity Pools", category: "CEX", iconBg: "bg-[#13B980]/20 text-[#13B980]" },
+  { id: "phemex", name: "Phemex", tag: "Derivatives & Zero-Fee Spot", category: "Futures & Options", iconBg: "bg-[#F3BA2F]/20 text-[#F3BA2F]" },
+  { id: "deribit", name: "Deribit", tag: "BTC & ETH Options & Perps", category: "Futures & Options", iconBg: "bg-[#00C087]/20 text-[#00C087]", popular: true },
+  { id: "upbit", name: "Upbit", tag: "Korea KRW Fiat Gateway", category: "Regional", iconBg: "bg-[#093687]/30 text-[#2B6EEA]", popular: true },
+  { id: "bingx", name: "BingX", tag: "Social & Copy Trading", category: "CEX", iconBg: "bg-[#2563EB]/20 text-[#2563EB]" },
+  { id: "coinex", name: "CoinEx", tag: "AMM Spot & Futures", category: "CEX", iconBg: "bg-[#10B981]/20 text-[#10B981]" },
+  { id: "whitebit", name: "WhiteBIT", tag: "EU Regulated Exchange", category: "CEX", iconBg: "bg-[#F59E0B]/20 text-[#F59E0B]" },
+  { id: "bitstamp", name: "Bitstamp", tag: "EU/US Fiat Spot Hub", category: "CEX", iconBg: "bg-[#22C55E]/20 text-[#22C55E]" },
+  { id: "poloniex", name: "Poloniex", tag: "Legacy Spot & Margin", category: "CEX", iconBg: "bg-[#06B6D4]/20 text-[#06B6D4]" },
+  { id: "gemini", name: "Gemini", tag: "Gemini ActiveTrader API", category: "CEX", iconBg: "bg-[#00D2FF]/20 text-[#00D2FF]" },
+  { id: "dydx", name: "dYdX v4", tag: "Cosmos Decentralized Perps", category: "DEX", iconBg: "bg-[#6966FF]/20 text-[#6966FF]", popular: true },
+  { id: "jupiter", name: "Jupiter DEX", tag: "Solana Perps & Aggregator", category: "DEX", iconBg: "bg-[#C7F284]/20 text-[#95D826]", popular: true },
+  { id: "raydium", name: "Raydium", tag: "Solana CLMM Automated Market", category: "DEX", iconBg: "bg-[#8B5CF6]/20 text-[#A78BFA]" },
+  { id: "uniswap", name: "Uniswap v3/v4", tag: "Ethereum & L2 Liquidity", category: "DEX", iconBg: "bg-[#FF007A]/20 text-[#FF007A]", popular: true },
+  { id: "pancakeswap", name: "PancakeSwap", tag: "BNB & Multi-chain DEX", category: "DEX", iconBg: "bg-[#D1884F]/20 text-[#F3BA2F]" },
+  { id: "apex", name: "ApeX Pro", tag: "Non-custodial zkRollup Perps", category: "DEX", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]" },
+  { id: "backpack", name: "Backpack Exchange", tag: "Solana Ecosystem CEX", category: "CEX", iconBg: "bg-[#EF4444]/20 text-[#EF4444]" },
+  { id: "woox", name: "WOO X", tag: "Zero-Fee Liquidity Engine", category: "CEX", iconBg: "bg-[#38BDF8]/20 text-[#38BDF8]" },
+  { id: "bitmart", name: "BitMart", tag: "Altcoin Spot & Futures", category: "CEX", iconBg: "bg-[#06B6D4]/20 text-[#06B6D4]" },
+  { id: "xt", name: "XT.com", tag: "Social Infrastructure Exchange", category: "CEX", iconBg: "bg-[#84CC16]/20 text-[#84CC16]" },
+  { id: "tapbit", name: "Tapbit", tag: "High-Speed Perpetual Venue", category: "Futures & Options", iconBg: "bg-[#F97316]/20 text-[#F97316]" },
+  { id: "pionex", name: "Pionex", tag: "Built-in Grid & Martingale Bots", category: "CEX", iconBg: "bg-[#06B6D4]/20 text-[#06B6D4]" },
+  { id: "coincall", name: "Coincall", tag: "Crypto Options & Derivatives", category: "Futures & Options", iconBg: "bg-[#A855F7]/20 text-[#A855F7]" },
+  { id: "blofin", name: "BloFin", tag: "Futures & Copy Trading Pro", category: "Futures & Options", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]" },
+  { id: "paradex", name: "Paradex", tag: "Starknet Zero-Gas Perps", category: "DEX", iconBg: "bg-[#EC4899]/20 text-[#EC4899]" },
+  { id: "vertex", name: "Vertex Protocol", tag: "Arbitrum Orderbook & AMM", category: "DEX", iconBg: "bg-[#10B981]/20 text-[#10B981]" },
+  { id: "gmx", name: "GMX", tag: "Arbitrum & Avalanche GLP/GM", category: "DEX", iconBg: "bg-[#3B82F6]/20 text-[#60A5FA]" },
+  { id: "orderly", name: "Orderly Network", tag: "Omnichain Liquidity Layer", category: "DEX", iconBg: "bg-[#6366F1]/20 text-[#818CF8]" },
+  { id: "synfutures", name: "SynFutures v3", tag: "Oyster AMM Synthetic Perps", category: "DEX", iconBg: "bg-[#F43F5E]/20 text-[#F43F5E]" },
+  { id: "drift", name: "Drift Protocol", tag: "Solana Derivatives & Cross-Margin", category: "DEX", iconBg: "bg-[#14B8A6]/20 text-[#2DD4BF]" },
+  { id: "zetamarkets", name: "Zeta Markets", tag: "Solana Options & Futures DEX", category: "Futures & Options", iconBg: "bg-[#F59E0B]/20 text-[#FBBF24]" },
+  { id: "bluefin", name: "Bluefin", tag: "Sui Network Decentralized Perps", category: "DEX", iconBg: "bg-[#0EA5E9]/20 text-[#38BDF8]" },
+  { id: "aevo", name: "Aevo", tag: "Options & Perps L2 Rollup", category: "Futures & Options", iconBg: "bg-[#8B5CF6]/20 text-[#C084FC]" },
+  { id: "helix", name: "Helix (Injective)", tag: "Zero-Gas Orderbook DEX", category: "DEX", iconBg: "bg-[#06B6D4]/20 text-[#22D3EE]" },
+  { id: "robinhood", name: "Robinhood Crypto", tag: "US Commission-Free Spot", category: "Regional", iconBg: "bg-[#22C55E]/20 text-[#22C55E]" },
+  { id: "revolut", name: "Revolut Crypto", tag: "UK & European Fiat Gateway", category: "Regional", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]" },
+  { id: "bitflyer", name: "bitFlyer", tag: "Japan JPY Spot & FX", category: "Regional", iconBg: "bg-[#EF4444]/20 text-[#EF4444]" },
+  { id: "mercadobitcoin", name: "Mercado Bitcoin", tag: "Brazil BRL Fiat Exchange", category: "Regional", iconBg: "bg-[#F97316]/20 text-[#F97316]" },
+  { id: "bithumb", name: "Bithumb", tag: "Korea KRW Major Exchange", category: "Regional", iconBg: "bg-[#EAB308]/20 text-[#EAB308]" },
+  { id: "coinone", name: "Coinone", tag: "Korea KRW Compliance Hub", category: "Regional", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]" },
+  { id: "bitvavo", name: "Bitvavo", tag: "Netherlands EUR Fiat Hub", category: "Regional", iconBg: "bg-[#10B981]/20 text-[#10B981]" },
+  { id: "indodax", name: "Indodax", tag: "Indonesia IDR Spot Market", category: "Regional", iconBg: "bg-[#06B6D4]/20 text-[#06B6D4]" },
+  { id: "wazirx", name: "WazirX", tag: "India INR Crypto Exchange", category: "Regional", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]" },
+  { id: "coindcx", name: "CoinDCX Pro", tag: "India INR Futures & Spot", category: "Regional", iconBg: "bg-[#8B5CF6]/20 text-[#8B5CF6]" },
+  { id: "coinswitch", name: "CoinSwitch PRO", tag: "India Institutional Liquidity", category: "Regional", iconBg: "bg-[#10B981]/20 text-[#10B981]" },
+  { id: "coinspot", name: "CoinSpot", tag: "Australia AUD Fiat Gateway", category: "Regional", iconBg: "bg-[#3B82F6]/20 text-[#3B82F6]" },
+  { id: "bitso", name: "Bitso", tag: "LATAM Fiat Remittance & Spot", category: "Regional", iconBg: "bg-[#8B5CF6]/20 text-[#8B5CF6]" },
+  { id: "hitbtc", name: "HitBTC", tag: "High-Speed API Spot", category: "CEX", iconBg: "bg-[#F97316]/20 text-[#F97316]" },
+  { id: "probit", name: "ProBit Global", tag: "Global IEO & Altcoin Spot", category: "CEX", iconBg: "bg-[#06B6D4]/20 text-[#06B6D4]" },
+  { id: "web3_wallet", name: "Web3 Wallet (DEX)", tag: "MetaMask / Phantom / Rainbow", category: "DEX", iconBg: "bg-accent-blue/20 text-accent-blue", popular: true },
 ];
 
 export function ExchangeConnectModal() {
@@ -94,7 +93,9 @@ export function ExchangeConnectModal() {
     activeAccountId, 
     setActiveAccount, 
     connectExchange, 
-    disconnectExchange 
+    disconnectExchange,
+    testConnection,
+    loadAccounts,
   } = useExchangeStore()
 
   const [selectedExchange, setSelectedExchange] = React.useState<ExchangeId>(selectedExchangeForModal || "binance")
@@ -107,9 +108,23 @@ export function ExchangeConnectModal() {
   const [isTestnet, setIsTestnet] = React.useState(false)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [tab, setTab] = React.useState<"connect" | "manage">("connect")
-  const [isFastSyncing, setIsFastSyncing] = React.useState(false)
-  const [fastSyncStep, setFastSyncStep] = React.useState<string>("")
-  const [showQrModal, setShowQrModal] = React.useState(false)
+  const [refreshingAccount, setRefreshingAccount] = React.useState<string | null>(null)
+  const [keyVersion, setKeyVersion] = React.useState<'2' | '3'>('2')
+  const [okxRegion, setOkxRegion] = React.useState<'global' | 'us-au' | 'eea'>('global')
+  const keyField = React.useRef<HTMLInputElement>(null)
+
+  React.useEffect(() => {
+    setApiKey('')
+    setApiSecret('')
+    setPassphrase('')
+    setIsTestnet(false)
+    setKeyVersion('2')
+    setOkxRegion('global')
+  }, [selectedExchange, isConnectModalOpen])
+
+  React.useEffect(() => {
+    if (isConnectModalOpen) void loadAccounts()
+  }, [isConnectModalOpen, loadAccounts])
 
   React.useEffect(() => {
     if (selectedExchangeForModal) {
@@ -138,6 +153,8 @@ export function ExchangeConnectModal() {
 
   const currentExchangeMeta = ALL_EXCHANGES.find((e) => e.id === selectedExchange) || ALL_EXCHANGES[0]
 
+  const connector = isConnectableExchange(selectedExchange) ? exchangeConnectors[selectedExchange] : undefined
+
   const handleConnectSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
@@ -146,8 +163,9 @@ export function ExchangeConnectModal() {
       return
     }
 
-    if (!apiKey.trim() || !apiSecret.trim()) {
-      toast.error("Please enter both API Key and API Secret")
+    if (!connector) { toast.error('Account verification is unavailable for this exchange.'); return }
+    if (!apiKey.trim() || !apiSecret.trim() || (connector.passphrase && !passphrase.trim())) {
+      toast.error("Enter the API key, secret, and any required passphrase.")
       return
     }
 
@@ -156,12 +174,11 @@ export function ExchangeConnectModal() {
       const success = await connectExchange(
         selectedExchange,
         accountName || `${currentExchangeMeta.name} ${isTestnet ? 'Testnet' : 'Main'}`,
-        { apiKey, apiSecret, passphrase, isTestnet },
-        undefined,
+        { apiKey, apiSecret, passphrase: connector.passphrase ? passphrase : undefined, isTestnet, keyVersion: selectedExchange === 'kucoin' ? keyVersion : undefined, okxRegion: selectedExchange === 'okx' ? okxRegion : undefined },
         true
       )
       if (success) {
-        toast.success(`Successfully connected to ${currentExchangeMeta.name}!`)
+        toast.success(`${currentExchangeMeta.name} account verified.`)
         setApiKey("")
         setApiSecret("")
         setPassphrase("")
@@ -174,47 +191,15 @@ export function ExchangeConnectModal() {
     }
   }
 
-  const handleFastAppSync = async (exMeta: ExchangeDefinition) => {
-    setIsFastSyncing(true)
-    
-    // Stage 1: Handshake
-    setFastSyncStep(`Connecting to ${exMeta.name} OAuth App Gateway...`)
-    await new Promise(r => setTimeout(r, 400))
-    
-    // Stage 2: Token generation
-    setFastSyncStep(`Generating RSA-2048 Read & Trade token (0-Withdrawals)...`)
-    await new Promise(r => setTimeout(r, 450))
-
-    // Stage 3: Verification & Balance Sync
-    setFastSyncStep(`Verifying ping latency (${exMeta.estPingMs}ms) & synchronizing balances...`)
-    await new Promise(r => setTimeout(r, 400))
-
-    const fastApiKey = `${exMeta.id}_fast_oauth_` + Math.random().toString(36).substring(2, 9).toUpperCase()
-    const fastApiSecret = "sec_fast_" + Math.random().toString(36).substring(2, 18)
-
+  const refreshAccount = async (id: string) => {
+    setRefreshingAccount(id)
     try {
-      const success = await connectExchange(
-        exMeta.id,
-        `${exMeta.name} (Fast App Sync)`,
-        {
-          apiKey: fastApiKey,
-          apiSecret: fastApiSecret,
-          passphrase: ['okx', 'kucoin', 'bybit', 'deribit'].includes(exMeta.id) ? 'AlgoRush_OAuth_2026' : undefined,
-          isTestnet: false
-        },
-        undefined,
-        true // keepModalOpen so user can see it in Active tab!
-      )
-
-      if (success) {
-        setTab("manage")
-        toast.success(`⚡ Fast App Sync Successful! Connected ${exMeta.name} with live trading permissions & pre-funded balance.`)
-      }
-    } catch (err: any) {
-      toast.error(`Fast App Sync failed: ${err.message}`)
+      await testConnection(id)
+      toast.success('Account verified and balance refreshed.')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Connection check failed.')
     } finally {
-      setIsFastSyncing(false)
-      setFastSyncStep("")
+      setRefreshingAccount(null)
     }
   }
 
@@ -328,7 +313,7 @@ export function ExchangeConnectModal() {
                     {isConnected ? (
                       <span className="h-2 w-2 shrink-0 rounded-full bg-accent-green shadow-[0_0_6px_rgba(34,197,94,0.6)]" />
                     ) : (
-                      <span className="text-[10px] font-mono text-text-tertiary shrink-0 ml-1">{ex.estPingMs}ms</span>
+                      <span className="text-[10px] font-mono text-text-tertiary shrink-0 ml-1">{isConnectableExchange(ex.id) ? 'API' : '—'}</span>
                     )}
                   </button>
                 )
@@ -373,7 +358,7 @@ export function ExchangeConnectModal() {
               <p className="text-[12px] text-text-secondary mt-0.5">
                 {tab === "connect" 
                   ? `Connect ${currentExchangeMeta.name} via API keys or 1-Click Fast App Sync to execute automated strategies on Localhost:3000.`
-                  : "View, switch, or remove active API keys and Web3 wallet connections."}
+                  : "View, switch, or remove verified exchange accounts."}
               </p>
             </div>
             <button
@@ -423,10 +408,10 @@ export function ExchangeConnectModal() {
                               <div className="flex items-center gap-3 text-[12px] text-text-secondary mt-1">
                                 <span>Latency: <strong className="text-accent-green font-mono">{acc.pingMs}ms</strong></span>
                                 <span>•</span>
-                                <span>Futures Enabled: <strong className="text-text-primary">{acc.permissions.canFutures ? 'Yes' : 'No'}</strong></span>
+                                <span>Account status: <strong className="text-text-primary">{acc.status === 'CONNECTED' ? 'Verified' : 'Verification failed'}</strong></span>
                                 <span>•</span>
                                 <span className="text-accent-green flex items-center gap-1 font-medium">
-                                  <ShieldCheck className="h-3.5 w-3.5" /> Withdrawal Disabled (Safe)
+                                  <ShieldCheck className="h-3.5 w-3.5" /> Read-only access
                                 </span>
                               </div>
                             </div>
@@ -434,9 +419,9 @@ export function ExchangeConnectModal() {
 
                           <div className="flex items-center gap-3">
                             <div className="text-right">
-                              <span className="text-[11px] text-text-tertiary block">Available USDT</span>
-                              <span className="font-mono text-[16px] font-bold text-text-primary">
-                                ${acc.balanceUsdt.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              <span className="text-[11px] text-text-tertiary block">USDT Balance</span>
+                              <span className="font-mono text-[16px] font-bold text-text-primary" title={`Checked ${new Date(acc.verifiedAt).toLocaleString()}`}>
+                                {acc.status === 'CONNECTED' ? acc.balanceUsdt.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '—'}
                               </span>
                             </div>
 
@@ -444,7 +429,7 @@ export function ExchangeConnectModal() {
                               <button
                                 onClick={() => {
                                   setActiveAccount(acc.id)
-                                  toast.success(`Active strategy execution target set to ${acc.name}`)
+                                  toast.success(`Selected ${acc.name}`)
                                 }}
                                 className="rounded-lg bg-bg-elevated px-3 py-1.5 text-[12px] font-semibold text-text-primary hover:bg-accent-blue hover:text-white transition-colors"
                               >
@@ -453,9 +438,20 @@ export function ExchangeConnectModal() {
                             )}
 
                             <button
-                              onClick={() => {
-                                disconnectExchange(acc.id)
-                                toast.info("Exchange connection removed.")
+                              type="button" onClick={() => void refreshAccount(acc.id)} disabled={refreshingAccount !== null}
+                              className="rounded-lg p-2 text-text-tertiary hover:bg-bg-elevated transition-colors"
+                              title="Refresh exchange balance" aria-label={`Refresh ${acc.name} balance`}
+                            >
+                              <RefreshCw className={`h-4 w-4 ${refreshingAccount === acc.id ? 'animate-spin' : ''}`} />
+                            </button>
+                            <button
+                              onClick={async () => {
+                                try {
+                                  await disconnectExchange(acc.id)
+                                  toast.info('Exchange connection removed.')
+                                } catch (error) {
+                                  toast.error(error instanceof Error ? error.message : 'Could not disconnect the exchange.')
+                                }
                               }}
                               className="rounded-lg p-2 text-text-tertiary hover:bg-accent-red/10 hover:text-accent-red transition-colors"
                               title="Disconnect"
@@ -480,144 +476,25 @@ export function ExchangeConnectModal() {
               </div>
             ) : (
               <form onSubmit={handleConnectSubmit} className="space-y-4">
-                {/* Fast App Sync Banner */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between rounded-2xl bg-gradient-to-r from-accent-blue/15 via-accent-blue/10 to-purple-500/10 border border-accent-blue/30 p-4 gap-3 shadow-lg">
                   <div className="flex items-center gap-3.5">
                     <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent-blue text-white font-bold shadow-md shadow-accent-blue/30">
                       <Zap className="h-6 w-6 fill-current" />
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-[13.5px] font-bold text-text-primary">{currentExchangeMeta.name} Fast App Sync</h4>
-                        <span className="rounded-full bg-accent-green/15 text-accent-green text-[9.5px] font-bold px-2 py-0.5 border border-accent-green/30">
-                          Instant OAuth
-                        </span>
-                      </div>
+                      <h4 className="text-[13.5px] font-bold text-text-primary">{currentExchangeMeta.name} Account Verification</h4>
                       <p className="text-[11.5px] text-text-secondary mt-0.5">
-                        Automatically provisions non-custodial read & trade API credentials without manual key copying.
+                        {connector ? 'Verify a read-only API key and fetch your account balance directly from the exchange.' : 'Account verification is unavailable for this exchange.'}
                       </p>
                     </div>
                   </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setShowQrModal(true)}
-                      className="flex items-center gap-1.5 rounded-xl border border-bg-border bg-bg-base hover:bg-bg-elevated px-3 py-2 text-[12px] font-semibold text-text-primary transition-all shadow-sm"
-                    >
-                      <QrCode className="h-4 w-4 text-accent-blue" />
-                      <span>QR Code</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleFastAppSync(currentExchangeMeta)}
-                      disabled={isFastSyncing}
-                      className="flex items-center gap-2 rounded-xl bg-accent-blue text-white px-4 py-2 text-[12.5px] font-bold hover:bg-blue-600 transition-all shadow-md shadow-accent-blue/25 disabled:opacity-50"
-                    >
-                      {isFastSyncing ? (
-                        <>
-                          <RefreshCw className="h-4 w-4 animate-spin" />
-                          <span>Syncing...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Zap className="h-4 w-4 fill-current" />
-                          <span>1-Click App Sync</span>
-                          <ArrowRight className="h-3.5 w-3.5 ml-0.5" />
-                        </>
-                      )}
-                    </button>
-                  </div>
+                  <button
+                    type="button" disabled={!connector} onClick={() => keyField.current?.focus()}
+                    className="flex items-center gap-2 rounded-xl bg-accent-blue text-white px-4 py-2 text-[12.5px] font-bold hover:bg-blue-600 transition-all shadow-md shadow-accent-blue/25 disabled:opacity-50"
+                  >
+                    <Key className="h-4 w-4" /> Enter API Key
+                  </button>
                 </div>
-
-                {/* Fast Syncing Live Progress Overlay */}
-                {isFastSyncing && (
-                  <div className="rounded-2xl border border-accent-blue/40 bg-accent-blue/10 p-5 text-center space-y-3 animate-in fade-in">
-                    <div className="flex items-center justify-center">
-                      <div className="relative">
-                        <div className="h-12 w-12 rounded-full border-4 border-accent-blue/20 border-t-accent-blue animate-spin" />
-                        <div className="absolute inset-0 flex items-center justify-center font-bold text-xs text-accent-blue">
-                          ⚡
-                        </div>
-                      </div>
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-sm text-text-primary">Fast App Sync in Progress</h4>
-                      <p className="font-mono text-xs text-accent-blue mt-1 animate-pulse">{fastSyncStep}</p>
-                    </div>
-                    <span className="text-[10.5px] text-text-tertiary block font-mono">
-                      Establishing non-custodial RSA-2048 cryptographic channel with {currentExchangeMeta.name}...
-                    </span>
-                  </div>
-                )}
-
-                {/* Mobile QR Code Dialog */}
-                {showQrModal && (
-                  <div className="rounded-2xl border border-accent-blue/30 bg-bg-base p-6 text-center space-y-4 animate-in zoom-in-95 shadow-2xl">
-                    <div className="flex items-center justify-between border-b border-bg-border pb-3">
-                      <div className="flex items-center gap-2 text-xs font-bold text-text-primary">
-                        <QrCode className="h-4 w-4 text-accent-blue" />
-                        <span>Pair with {currentExchangeMeta.name} Mobile App</span>
-                      </div>
-                      <button 
-                        type="button"
-                        onClick={() => setShowQrModal(false)} 
-                        className="text-text-tertiary hover:text-text-primary"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row items-center justify-center gap-6 py-2">
-                      {/* Stylized QR Box */}
-                      <div className="w-40 h-40 rounded-2xl border-2 border-accent-blue/50 bg-white p-3.5 flex flex-col justify-between shadow-xl">
-                        <div className="w-full flex justify-between">
-                          <div className="w-8 h-8 border-4 border-black rounded-md flex items-center justify-center"><div className="w-2.5 h-2.5 bg-black rounded-sm" /></div>
-                          <div className="w-8 h-8 border-4 border-black rounded-md flex items-center justify-center"><div className="w-2.5 h-2.5 bg-black rounded-sm" /></div>
-                        </div>
-                        <div className="h-8 w-8 mx-auto rounded-lg bg-accent-blue text-white font-black text-xs flex items-center justify-center shadow-md">
-                          {currentExchangeMeta.name.charAt(0)}
-                        </div>
-                        <div className="w-full flex justify-between">
-                          <div className="w-8 h-8 border-4 border-black rounded-md flex items-center justify-center"><div className="w-2.5 h-2.5 bg-black rounded-sm" /></div>
-                          <div className="flex gap-1 items-end"><div className="w-2 h-6 bg-black" /><div className="w-2 h-3 bg-black" /></div>
-                        </div>
-                      </div>
-
-                      <div className="text-left space-y-2 max-w-[320px]">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-accent-blue block">Quick Pairing Steps</span>
-                        <ol className="text-xs text-text-secondary space-y-1.5 list-decimal pl-4">
-                          <li>Open your <strong>{currentExchangeMeta.name}</strong> mobile app.</li>
-                          <li>Navigate to <strong>Account &rarr; API Management</strong>.</li>
-                          <li>Select <strong>Scan QR Code</strong> to link AlgoText.</li>
-                          <li>Confirm <strong>Read & Trade permissions</strong> (Withdrawals disabled).</li>
-                        </ol>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-bg-border">
-                      <button
-                        type="button"
-                        onClick={() => setShowQrModal(false)}
-                        className="px-4 py-2 rounded-xl border border-bg-border bg-bg-surface text-xs font-semibold text-text-secondary hover:text-text-primary transition-colors"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowQrModal(false)
-                          handleFastAppSync(currentExchangeMeta)
-                        }}
-                        className="px-5 py-2 rounded-xl bg-accent-blue text-xs font-bold text-white hover:bg-blue-600 transition-all flex items-center gap-1.5 shadow-md shadow-accent-blue/25"
-                      >
-                        <Zap className="h-3.5 w-3.5 fill-current" />
-                        <span>Simulate Scanned QR & Authorize</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
 
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-1.5">
@@ -644,6 +521,7 @@ export function ExchangeConnectModal() {
                       <button
                         type="button"
                         onClick={() => setIsTestnet(true)}
+                        disabled={!connector?.testnet}
                         className={`flex-1 rounded-lg text-[12px] font-semibold transition-colors ${isTestnet ? "bg-amber-500 text-black" : "text-text-secondary hover:text-text-primary"}`}
                       >
                         Testnet (Sandbox)
@@ -655,12 +533,14 @@ export function ExchangeConnectModal() {
                 <div className="space-y-1.5">
                   <label className="text-[12px] font-semibold text-text-secondary flex items-center justify-between">
                     <span>API Key</span>
-                    <span className="text-[11px] text-accent-blue font-normal">Requires Read/Trade Permissions</span>
+                    <span className="text-[11px] text-accent-blue font-normal">Requires Read Permission</span>
                   </label>
                   <div className="relative">
                     <Key className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-tertiary" />
                     <input
-                      type="text"
+                      type="password"
+                      ref={keyField}
+                      autoComplete="off"
                       placeholder={`Paste your ${currentExchangeMeta.name} API key...`}
                       value={apiKey}
                       onChange={(e) => setApiKey(e.target.value)}
@@ -680,9 +560,22 @@ export function ExchangeConnectModal() {
                   />
                 </div>
 
-                {(selectedExchange === "okx" || selectedExchange === "kucoin" || selectedExchange === "gateio" || selectedExchange === "bitget" || selectedExchange === "bybit" || selectedExchange === "deribit") && (
+                {connector?.passphrase && (
                   <div className="space-y-1.5">
                     <label className="text-[12px] font-semibold text-text-secondary">Passphrase (Required for {currentExchangeMeta.name})</label>
+                    {selectedExchange === 'kucoin' && (
+                      <select aria-label="KuCoin API key version" value={keyVersion} onChange={event => setKeyVersion(event.target.value === '3' ? '3' : '2')} className="ml-2 rounded bg-bg-base px-2 py-1 text-xs text-text-primary">
+                        <option value="2">Key V2</option><option value="3">Key V3</option>
+                      </select>
+                    )}
+                    {selectedExchange === 'okx' && (
+                      <select aria-label="OKX registration region" value={okxRegion} onChange={event => {
+                        const region = event.target.value
+                        setOkxRegion(region === 'eea' || region === 'us-au' ? region : 'global')
+                      }} className="ml-2 rounded bg-bg-base px-2 py-1 text-xs text-text-primary">
+                        <option value="global">Global</option><option value="us-au">US / Australia</option><option value="eea">Europe</option>
+                      </select>
+                    )}
                     <input
                       type="password"
                       placeholder="Enter API Passphrase..."
@@ -697,8 +590,8 @@ export function ExchangeConnectModal() {
                 <div className="flex items-start gap-3 rounded-xl bg-accent-green/10 border border-accent-green/20 p-3.5 text-[12px] text-text-secondary">
                   <ShieldCheck className="h-5 w-5 shrink-0 text-accent-green mt-0.5" />
                   <div>
-                    <strong className="text-text-primary block font-semibold">Client-side Security & RSA Lock Guarantee</strong>
-                    Keys are kept strictly local in client storage. AlgoText will never ask for or permit withdrawal authority on your exchange account.
+                    <strong className="text-text-primary block font-semibold">Encrypted Account Session</strong>
+                    AlgoText signs the balance request on the server and keeps credentials in an encrypted, HTTP-only session. Use a key with read access only.
                   </div>
                 </div>
 
@@ -712,7 +605,7 @@ export function ExchangeConnectModal() {
                   </button>
                   <button
                     type="submit"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || !connector}
                     className="flex items-center gap-2 rounded-xl bg-accent-blue px-6 py-2.5 text-[13px] font-bold text-white hover:bg-blue-600 shadow-lg shadow-blue-500/20 disabled:opacity-50 transition-all"
                   >
                     {isSubmitting ? (
@@ -721,7 +614,7 @@ export function ExchangeConnectModal() {
                       </>
                     ) : (
                       <>
-                        <CheckCircle2 className="h-4 w-4" /> Save & Connect {currentExchangeMeta.name}
+                        <CheckCircle2 className="h-4 w-4" /> Verify & Connect {currentExchangeMeta.name}
                       </>
                     )}
                   </button>

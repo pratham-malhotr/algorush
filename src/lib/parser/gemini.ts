@@ -1,5 +1,6 @@
-import { StrategyDSL, Condition, IndicatorType } from '../types/strategy';
-import { normalizeStrategyDSL, normalizeSuggestedTweaks } from './strategyNormalizer';
+import { StrategyDSLSchema, type StrategyDSL } from '../types/strategy';
+import { CONVERSATION_RULES, STRATEGY_FIDELITY_RULES, providerUserPrompt, strategyResponseSchema, type ParserMode } from './strategyInstructions';
+import { normalizeSuggestedTweaks } from './strategyNormalizer';
 
 export interface GeminiChatMessage {
   role: 'user' | 'assistant';
@@ -8,6 +9,8 @@ export interface GeminiChatMessage {
 
 export interface GeminiParseOptions {
   text: string;
+  mode?: ParserMode;
+  signal?: AbortSignal;
   model?: 'gemini-2.5-flash' | 'gemini-2.5-pro' | 'gemini-3.8-flash' | 'gemini-2.0-flash' | 'gemini-1.5-pro' | 'gemini-1.5-flash-8b' | 'gemini-1.5-flash' | string;
   apiKey?: string;
   currentStrategy?: StrategyDSL | null;
@@ -31,6 +34,7 @@ export interface GeminiParseResponse {
   reasoning?: string;
   riskAssessment?: string;
   suggestedTweaks?: string[];
+  assumptions?: string[];
   clarificationMessage?: string;
   conversationalResponse?: string;
   verificationAudit?: GeminiVerificationAudit;
@@ -44,18 +48,10 @@ interface RawGeminiOutput {
   reasoning?: string;
   riskAssessment?: string;
   suggestedTweaks?: string[];
+  assumptions?: unknown;
   clarificationMessage?: string;
   conversationalResponse?: string;
 }
-
-const SUPPORTED_INDICATORS = new Set([
-  'PRICE', 'SMA', 'EMA', 'WMA', 'HMA', 'RSI', 'MACD', 'MACD_SIGNAL', 'MACD_HISTOGRAM',
-  'BOLLINGER_BANDS', 'BOLLINGER_UPPER', 'BOLLINGER_LOWER', 'BOLLINGER_MIDDLE', 'VWAP',
-  'ATR', 'SUPERTREND', 'STOCHASTIC_K', 'STOCHASTIC_D', 'ADX', 'CCI', 'OBV',
-  'KELTNER_UPPER', 'KELTNER_LOWER', 'DONCHIAN_HIGH', 'DONCHIAN_LOW',
-  'ICHIMOKU_TENKAN', 'ICHIMOKU_KIJUN', 'WILLIAMS_R', 'VOLUME', 'VOLUME_SMA',
-  'FUNDING_RATE', 'ORDERBOOK_IMBALANCE', 'TIME_SINCE_ENTRY'
-]);
 
 import { 
   isExplicitStrategyIntent, 
@@ -1040,76 +1036,18 @@ export function generateConversationalQuantResponse(text: string, modelUsed: str
  * Resolves model name aliases to active Google Generative Language API model identifiers.
  */
 export function resolveGeminiModel(modelName?: string): string {
-  if (!modelName) return 'gemini-2.5-flash';
-  const m = modelName.trim().toLowerCase();
-  if (m === 'gemini-3.8-flash' || m.includes('3.8')) return 'gemini-2.5-flash';
-  if (m === 'gemini-2.5-flash') return 'gemini-2.5-flash';
-  if (m === 'gemini-2.5-pro') return 'gemini-2.5-pro';
-  if (m === 'gemini-2.0-flash') return 'gemini-2.0-flash';
-  if (m === 'gemini-1.5-pro') return 'gemini-1.5-pro';
-  if (m === 'gemini-1.5-flash') return 'gemini-1.5-flash';
-  if (m === 'gemini-1.5-flash-8b') return 'gemini-1.5-flash-8b';
-  return modelName;
+  const model = modelName?.trim().toLowerCase();
+  if (model === 'gemini-3.1-flash-lite' || model === 'gemini-3.1-pro-preview') return model;
+  if (model === 'gemini-2.5-pro') return 'gemini-3.1-pro-preview';
+  return 'gemini-3.5-flash';
 }
-
-const SYSTEM_QUANT_PROMPT = `You are an elite institutional quantitative hedge fund architect, risk manager, and algorithm designer for AlgoRush.
-You are powered by Google Gemini AI.
-
-Your mission is to perform deep, rigorous quantitative analysis and strategy design:
-
-CRITICAL RULE 1: Determine the user's intent:
-- "CONVERSATIONAL": If the user is asking a conceptual question, asking for advice, discussing markets/indicators/risk/math, requesting Python CCXT code, greeting, or inquiring about trading.
-  CRITICAL: If the user provides an open-ended strategy request (e.g. "can you build a strategy for me", "build me a strategy", "help me build a strategy", "can you create a strategy") WITHOUT specifying an asset, timeframe, indicator, or rules: DO NOT generate a strategy object!
-  Respond with status 'CONVERSATIONAL' and systematically ask for their requirements:
-  1. Asset & Timeframe (e.g., BTC/USDT on 15m or 1h)
-  2. Strategy Style (Trend Following, Mean Reversion, Breakout)
-  3. Indicators & Triggers (EMA crossovers, RSI oversold, Bollinger Bands, Volume)
-  4. Risk Parameters (Leverage multiplier, Stop Loss %, Take Profit %)
-  Provide 2-3 specific clickable strategy prompt examples in "suggestedTweaks".
-  Format with GitHub Markdown:
-  • Bold key terms
-  • Use LaTeX math notation where helpful ($...$ or $$...$$)
-  • Provide clean fenced code blocks with language identifiers (\`\`\`python ... \`\`\`) if code is helpful
-  • Detail why things work mathematically (e.g. microstructure, volatility, slippage, expectancy)
-- "SUCCESS": ONLY if the user explicitly describes or commands a trading strategy with concrete entry/exit logic, indicators, or specific algorithmic directives. Return a strictly typed StrategyDSL object.
-- "NEEDS_CLARIFICATION": If input was an attempt at a strategy but was missing essential details.
-
-CRITICAL RULE 2: In-Depth Quantitative Analysis Required for SUCCESS:
-- "reasoning": Provide a deep, institutional breakdown (at least 3-4 sentences):
-  1. Alpha thesis & inefficiency exploited (e.g. momentum autocorrelation, volatility breakout, mean reversion).
-  2. Why the specific parameters and indicators match the timeframe and instrument regime.
-  3. Microstructure execution guidance (e.g., Maker limit orders vs aggressive Taker slippage).
-- "riskAssessment": Provide a rigorous mathematical risk audit:
-  1. Estimated liquidation distance computed from leverage.
-  2. Buffer ratio between stop loss and margin liquidation threshold.
-  3. Recommended capital sizing / Kelly criterion allocation.
-- "suggestedTweaks": Provide 3 actionable, highly specific quantitative enhancements (e.g., volume surge filter, ATR trailing stop, higher-timeframe trend filter).
-
-CRITICAL RULE 3: For SUCCESS, strictly conform to StrategyDSL:
-- instruments: [{"symbol": "BTC/USDT", "assetClass": "CRYPTO"}]
-- timeframe: "1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "2h" | "4h" | "1d" | "1w"
-- action: {"type": "BUY"|"SELL", "orderType": "MARKET"|"LIMIT", "quantityType": "PERCENT_OF_ACCOUNT", "quantityValue": 50, "leverage": 1-50}
-- entryConditions: Array of conditions with valid indicators, comparators, and parameters
-- exitConditions: Array of conditions
-- riskParameters: {"stopLossPercentage": 2.5, "takeProfitPercentage": 6.0, "leverage": 5}
-
-Return ONLY valid JSON matching this schema:
-{
-  "status": "CONVERSATIONAL" | "SUCCESS" | "NEEDS_CLARIFICATION",
-  "conversationalResponse": "...",
-  "suggestedTweaks": ["..."],
-  "strategy": { ... },
-  "reasoning": "...",
-  "riskAssessment": "...",
-  "clarificationMessage": "..."
-}`;
 
 /**
  * Executes strategy parsing and analysis using Gemini with smart fallback and multi-turn context.
  * Sends both conversational queries and strategy commands to Gemini so the model actually thinks and generates tailored answers.
  */
 export async function parseStrategyWithGemini(options: GeminiParseOptions): Promise<GeminiParseResponse> {
-  const { text, model = 'gemini-2.5-flash', apiKey, chatHistory } = options;
+  const { text, model, apiKey, chatHistory, mode } = options;
 
   const key = apiKey?.trim() || process.env.GEMINI_API_KEY?.trim();
   if (!key) {
@@ -1119,26 +1057,21 @@ export async function parseStrategyWithGemini(options: GeminiParseOptions): Prom
   const resolvedModel = resolveGeminiModel(model);
 
   // Model fallback chain: Resolved primary model first, then active Google Gemini models
-  const modelCandidates = [
-    resolvedModel,
-    'gemini-2.5-flash',
-    'gemini-2.0-flash',
-    'gemini-1.5-flash',
-    'gemini-1.5-pro',
-    'gemini-1.5-flash-8b'
-  ];
+  const modelCandidates = [resolvedModel, 'gemini-3.5-flash', 'gemini-3.1-flash-lite'];
   const uniqueModels = Array.from(new Set(modelCandidates));
 
   let lastError: Error | null = null;
   const startTime = Date.now();
+  const isExplicitStrategy = mode ? mode === 'build' : isExplicitStrategyIntent(text, chatHistory);
 
   for (const candidateModel of uniqueModels) {
     try {
-      const result = await callGeminiModel(candidateModel, key, text, options.currentStrategy, chatHistory);
+      const result = await callGeminiModel(candidateModel, key, text, isExplicitStrategy, options.currentStrategy, chatHistory, options.signal);
       const latencyMs = Date.now() - startTime;
 
-      return processAndVerifyGeminiResponse(result, text, model || candidateModel, latencyMs, chatHistory);
+      return processAndVerifyGeminiResponse(result, isExplicitStrategy, candidateModel, latencyMs);
     } catch (err: unknown) {
+      options.signal?.throwIfAborted();
       lastError = err instanceof Error ? err : new Error(String(err));
       const errorStr = (lastError.message || '').toLowerCase();
       if (errorStr.includes('not found') || errorStr.includes('deprecated') || errorStr.includes('404')) {
@@ -1160,12 +1093,12 @@ async function callGeminiModel(
   model: string, 
   apiKey: string, 
   userText: string, 
+  isExplicitStrategy: boolean,
   currentStrategy?: StrategyDSL | null,
-  chatHistory?: GeminiChatMessage[]
+  chatHistory?: GeminiChatMessage[],
+  signal?: AbortSignal
 ): Promise<RawGeminiOutput> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-
-  const strategyContextPrompt = currentStrategy ? `\n\nCURRENT EXISTING STRATEGY (If the user asks to modify, tweak, adjust, or refine this strategy, merge new changes while preserving unmentioned existing rules):\n${JSON.stringify(currentStrategy, null, 2)}` : '';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
   // Construct contents array with multi-turn history
   const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
@@ -1188,12 +1121,7 @@ async function callGeminiModel(
     contents.shift();
   }
 
-  const isExplicitStrategy = isExplicitStrategyIntent(userText, chatHistory);
-  const directive = isExplicitStrategy
-    ? `\n\n[CRITICAL DIRECTIVE]: The user input is an explicit strategy command. Review the full conversation history. Synthesize the strategy into a valid StrategyDSL object with status 'SUCCESS', containing full entry/exit conditions, indicators, and risk parameters based on all details provided across turns. DO NOT re-ask for parameters already provided.`
-    : `\n\n[CRITICAL DIRECTIVE]: The user input is conversational, educational, or an advisory question. Respond with status 'CONVERSATIONAL', provide a comprehensive, brilliant quant explanation in 'conversationalResponse' formatted in markdown with LaTeX formulas and bullet points, and DO NOT generate a strategy object (omit 'strategy' or set to null).`;
-
-  const currentUserPrompt = `USER INPUT:\n"${userText}"${strategyContextPrompt}${directive}\n\nAnalyze deeply and produce valid JSON:`;
+  const currentUserPrompt = providerUserPrompt(userText, isExplicitStrategy, currentStrategy);
 
   if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
     contents[contents.length - 1].parts[0].text += `\n\n${currentUserPrompt}`;
@@ -1206,19 +1134,22 @@ async function callGeminiModel(
 
   const requestBody = {
     system_instruction: {
-      parts: [{ text: SYSTEM_QUANT_PROMPT }],
+      parts: [{ text: isExplicitStrategy ? STRATEGY_FIDELITY_RULES : CONVERSATION_RULES }],
     },
     contents,
     generationConfig: {
       temperature: 0.2,
       topP: 0.95,
       responseMimeType: 'application/json',
+      ...(isExplicitStrategy ? { responseJsonSchema: strategyResponseSchema } : {}),
+      maxOutputTokens: isExplicitStrategy ? 8500 : 1500,
     },
   };
 
   const response = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+      signal,
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify(requestBody),
   });
 
@@ -1254,11 +1185,7 @@ async function callGeminiModel(
         return JSON.parse(jsonMatch[0]);
       } catch {}
     }
-    return {
-      status: 'CONVERSATIONAL',
-      conversationalResponse: rawText,
-      suggestedTweaks: ['How to optimize this setup', 'Backtest this strategy on 15m', 'Calculate risk and leverage']
-    };
+    throw new Error('Gemini returned invalid JSON.');
   }
 }
 
@@ -1328,261 +1255,65 @@ export function generateDynamicStrategyAnalysis(
  */
 export function processAndVerifyGeminiResponse(
   raw: RawGeminiOutput,
-  promptText: string,
+  building: boolean,
   modelUsed: string,
   latencyMs: number,
-  chatHistory?: Array<{ role: string; content: string }>
 ): GeminiParseResponse {
-  // CRITICAL INTENT GUARD: If user prompt is NOT an explicit strategy, or raw status is CONVERSATIONAL
-  if (!isExplicitStrategyIntent(promptText, chatHistory) || raw.status === 'CONVERSATIONAL') {
-    const fallbackDynamic = generateDynamicQuantThinkingResponse(promptText, modelUsed);
+  const clean = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+  const base = { modelUsed, latencyMs, suggestedTweaks: normalizeSuggestedTweaks(raw?.suggestedTweaks) };
+  if (building && raw?.status === 'NEEDS_CLARIFICATION' && clean(raw.clarificationMessage)) {
     return {
-      status: 'CONVERSATIONAL',
-      conversationalResponse: raw.conversationalResponse || fallbackDynamic.response,
-      suggestedTweaks: Array.isArray(raw.suggestedTweaks) && raw.suggestedTweaks.length > 0 
-        ? raw.suggestedTweaks 
-        : fallbackDynamic.suggestions,
-      modelUsed,
-      latencyMs,
-    };
-  }
-
-  // 2. Handle Clarification Request
-  if (raw.status === 'NEEDS_CLARIFICATION') {
-    return {
+      ...base,
       status: 'NEEDS_CLARIFICATION',
-      clarificationMessage: raw.clarificationMessage || 'Could you specify the target asset, timeframe, or indicator parameters for your strategy?',
-      reasoning: raw.reasoning,
-      riskAssessment: raw.riskAssessment,
-      suggestedTweaks: raw.suggestedTweaks || [],
-      modelUsed,
-      latencyMs,
+      clarificationMessage: clean(raw.clarificationMessage),
     };
   }
-
-  // 3. Deep Verification and Sanity Audit of StrategyDSL
-  const strat = normalizeStrategyDSL(raw.strategy, 'Institutional Quant Strategy');
-  const checksPassed: string[] = [];
-  const correctionsApplied: string[] = [];
-  let auditScore = 100;
-
-  // Rule 1: ID Assignment
-  if (!strat.id) {
-    strat.id = `gemini-strat-${Date.now()}`;
+  if (!building && raw?.status === 'CONVERSATIONAL' && clean(raw.conversationalResponse)) {
+    return { ...base, status: 'CONVERSATIONAL', conversationalResponse: clean(raw.conversationalResponse) };
   }
+  if (!building || raw?.status !== 'SUCCESS') throw new Error('The provider returned an unexpected response.');
 
-  // Rule 2: Strategy Title & Description
-  if (!strat.name || strat.name.trim() === '') {
-    strat.name = 'Gemini Big Model Quant Strategy';
-    correctionsApplied.push('Assigned default strategy title');
-  } else {
-    checksPassed.push('Strategy title verified');
-  }
-  strat.description = strat.description || promptText;
-
-  // Rule 3: Instruments & Asset Class
-  if (!Array.isArray(strat.instruments) || strat.instruments.length === 0) {
-    strat.instruments = [{ symbol: 'BTC/USDT', assetClass: 'CRYPTO' }];
-    correctionsApplied.push('Defaulted missing instrument to BTC/USDT');
-    auditScore -= 3;
-  } else {
-    strat.instruments = strat.instruments.map(inst => ({
-      symbol: inst.symbol?.toUpperCase() || 'BTC/USDT',
-      assetClass: inst.assetClass || 'CRYPTO',
-      weight: inst.weight ?? 1.0,
-    }));
-    checksPassed.push(`Instrument pair verified: ${strat.instruments[0].symbol}`);
-  }
-
-  // Rule 4: Timeframe Verification
-  const validTimeframes = new Set(['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w']);
-  if (!strat.timeframe || !validTimeframes.has(strat.timeframe as any)) {
-    strat.timeframe = '15m';
-    correctionsApplied.push('Normalized timeframe to 15m default');
-  } else {
-    checksPassed.push(`Execution timeframe verified: ${strat.timeframe}`);
-  }
-
-  // Rule 5: Action & Position Sizing Sanity
-  if (!strat.action) {
-    strat.action = {
-      type: 'BUY',
-      orderType: 'MARKET',
-      quantityType: 'PERCENT_OF_ACCOUNT',
-      quantityValue: 50,
-      leverage: 1,
-    };
-    correctionsApplied.push('Constructed baseline BUY action');
-  } else {
-    strat.action.type = strat.action.type === 'SELL' ? 'SELL' : 'BUY';
-    strat.action.orderType = strat.action.orderType || 'MARKET';
-    strat.action.quantityType = strat.action.quantityType || 'PERCENT_OF_ACCOUNT';
-    strat.action.quantityValue = Math.min(Math.max(strat.action.quantityValue ?? 50, 1), 100);
-    strat.action.leverage = Math.min(Math.max(strat.action.leverage ?? 1, 1), 125);
-    checksPassed.push(`Order action verified: ${strat.action.type} (${strat.action.leverage}x leverage)`);
-  }
-
-  // Rule 6: Entry Conditions Deep Inspection
-  if (!Array.isArray(strat.entryConditions) || strat.entryConditions.length === 0) {
-    strat.entryConditions = [
-      {
-        id: 'entry-0',
-        left: { type: 'EMA', parameters: { period: 20 } },
-        comparator: 'CROSSES_ABOVE',
-        right: { type: 'EMA', parameters: { period: 50 } },
-        logicalOperator: 'AND',
-      },
-    ];
-    correctionsApplied.push('Injected trend-momentum entry conditions (20 EMA / 50 EMA cross)');
-    auditScore -= 5;
-  } else {
-    strat.entryConditions = strat.entryConditions.map((cond: Partial<Condition>, idx: number) => {
-      const cId = cond.id || `entry-${idx}`;
-      let leftType = cond.left?.type || 'PRICE';
-      if (!SUPPORTED_INDICATORS.has(leftType)) {
-        leftType = 'PRICE';
-        correctionsApplied.push(`Sanitized unsupported indicator ${cond.left?.type} to PRICE`);
-      }
-
-      const params: Record<string, number> = {};
-      if (cond.left?.parameters) {
-        for (const [k, v] of Object.entries(cond.left.parameters)) {
-          if (typeof v === 'number' && !isNaN(v) && v > 0) {
-            params[k] = Math.round(v);
-          }
-        }
-      }
-
-      const validComps = new Set([
-        'GREATER_THAN', 'LESS_THAN', 'EQUAL',
-        'GREATER_THAN_OR_EQUAL', 'LESS_THAN_OR_EQUAL',
-        'CROSSES_ABOVE', 'CROSSES_BELOW'
-      ]);
-      const comp = validComps.has(cond.comparator as any) ? cond.comparator! : 'GREATER_THAN';
-
-      return {
-        id: cId,
-        left: {
-          type: leftType,
-          timeframe: cond.left?.timeframe,
-          parameters: Object.keys(params).length > 0 ? params : undefined,
-          source: cond.left?.source,
-        },
-        comparator: comp,
-        right: cond.right !== undefined ? cond.right : 0,
-        logicalOperator: cond.logicalOperator === 'OR' ? 'OR' : 'AND',
-      } as Condition;
-    });
-    checksPassed.push(`Validated ${strat.entryConditions.length} entry indicator condition(s)`);
-  }
-
-  // Rule 7: Exit Conditions Verification
-  if (Array.isArray(strat.exitConditions)) {
-    strat.exitConditions = strat.exitConditions.map((cond: Partial<Condition>, idx: number) => {
-      const cId = cond.id || `exit-${idx}`;
-      let leftType = cond.left?.type || 'RSI';
-      if (!SUPPORTED_INDICATORS.has(leftType)) leftType = 'RSI';
-      return {
-        id: cId,
-        left: { type: leftType, parameters: cond.left?.parameters },
-        comparator: cond.comparator || (strat.action?.type === 'SELL' ? 'LESS_THAN' : 'GREATER_THAN'),
-        right: cond.right !== undefined ? cond.right : (strat.action?.type === 'SELL' ? 30 : 70),
-        logicalOperator: 'OR',
-      } as Condition;
-    });
-    checksPassed.push(`Validated ${strat.exitConditions.length} exit condition(s)`);
-  }
-
-  // Rule 8: Risk Parameters & Liquidation Audit
-  const leverage = strat.action.leverage || 1;
-  if (!strat.riskParameters) {
-    strat.riskParameters = {
-      stopLossPercentage: 2.5,
-      takeProfitPercentage: 6.0,
-      leverage,
-    };
-    correctionsApplied.push('Applied institutional 2.4:1 R/R risk parameters bracket');
-  } else {
-    let sl = Number(strat.riskParameters.stopLossPercentage) || 2.5;
-    let tp = Number(strat.riskParameters.takeProfitPercentage) || 6.0;
-
-    if (sl <= 0 || sl > 35) {
-      sl = 2.5;
-      correctionsApplied.push('Clamped stop-loss to 2.5% for capital preservation');
-      auditScore -= 2;
-    }
-    if (tp <= 0) {
-      tp = sl * 2.2;
-      correctionsApplied.push(`Adjusted take-profit to ${tp.toFixed(1)}% to ensure positive expectancy`);
-      auditScore -= 2;
-    }
-
-    strat.riskParameters.stopLossPercentage = parseFloat(sl.toFixed(2));
-    strat.riskParameters.takeProfitPercentage = parseFloat(tp.toFixed(2));
-    strat.riskParameters.leverage = leverage;
-  }
-
-  const liquidationDistPct = leverage > 1 ? parseFloat(((100 / leverage) * 0.9).toFixed(2)) : 100;
-  let liquidationRisk: 'VERY_LOW' | 'LOW' | 'MODERATE' | 'HIGH' | 'EXTREME' = 'LOW';
-  if (leverage >= 50) liquidationRisk = 'EXTREME';
-  else if (leverage >= 20) liquidationRisk = 'HIGH';
-  else if (leverage >= 10) liquidationRisk = 'MODERATE';
-  else if (leverage >= 5) liquidationRisk = 'LOW';
-  else liquidationRisk = 'VERY_LOW';
-
-  if (strat.riskParameters.stopLossPercentage! >= liquidationDistPct) {
-    strat.riskParameters.stopLossPercentage = parseFloat((liquidationDistPct * 0.6).toFixed(2));
-    correctionsApplied.push(`Reduced stop-loss to ${strat.riskParameters.stopLossPercentage}% to prevent pre-liquidation trigger`);
-    auditScore -= 3;
-  } else {
-    checksPassed.push(`Liquidation safety buffer verified (${liquidationDistPct}% distance vs ${strat.riskParameters.stopLossPercentage}% SL)`);
-  }
-
-  const rrRatio = (strat.riskParameters.takeProfitPercentage! / (strat.riskParameters.stopLossPercentage! || 1)).toFixed(2);
-  checksPassed.push(`Risk-reward ratio validated: ${rrRatio}:1 R/R`);
-
-  const directionalAlignment = strat.action.type === 'SELL' ? 'SHORT_ALIGNED' : 'LONG_ALIGNED';
-
-  const validStrategy = strat as StrategyDSL;
-
-  const verificationAudit: GeminiVerificationAudit = {
-    verified: true,
-    score: Math.max(auditScore, 85),
-    checksPassed,
-    correctionsApplied,
-    directionalAlignment,
-    riskRewardRatio: `${rrRatio}:1`,
-    liquidationRisk,
-    estimatedLiquidationDistancePct: liquidationDistPct,
+  const draft = raw.strategy;
+  const addIds = (conditions: unknown, kind: string) => Array.isArray(conditions)
+    ? conditions.map((rule, index) => ({ ...rule, id: `${kind}-${index + 1}` }))
+    : conditions;
+  const candidate = draft && {
+    ...draft,
+    entryConditions: addIds(draft.entryConditions, 'entry'),
+    exitConditions: addIds(draft.exitConditions, 'exit'),
   };
-
-  const dynamicAnalysis = generateDynamicStrategyAnalysis(validStrategy, promptText, modelUsed);
-
+  const parsed = StrategyDSLSchema.safeParse(candidate);
+  if (!parsed.success || hasDroppedFields(candidate, parsed.data)) {
+    throw new Error('The provider returned unsupported or incomplete strategy fields.');
+  }
   return {
+    ...base,
     status: 'SUCCESS',
-    strategy: validStrategy,
-    reasoning: raw.reasoning && !raw.reasoning.includes('Confluence model for') ? raw.reasoning : dynamicAnalysis.reasoning,
-    riskAssessment: raw.riskAssessment && !raw.riskAssessment.includes('Operating with') ? raw.riskAssessment : dynamicAnalysis.riskAssessment,
-    suggestedTweaks: normalizeSuggestedTweaks(raw.suggestedTweaks).length > 0
-      ? normalizeSuggestedTweaks(raw.suggestedTweaks)
-      : dynamicAnalysis.suggestedTweaks,
-    verificationAudit,
-    modelUsed,
-    latencyMs,
+    strategy: parsed.data,
+    reasoning: clean(raw.reasoning),
+    riskAssessment: clean(raw.riskAssessment),
+    assumptions: Array.isArray(raw.assumptions) ? raw.assumptions.map(clean).filter(Boolean).slice(0, 12) : [],
   };
+}
+
+function hasDroppedFields(input: unknown, parsed: unknown): boolean {
+  if (!input || typeof input !== 'object' || !parsed || typeof parsed !== 'object') return false;
+  const result = parsed as Record<string, unknown>;
+  return Object.entries(input).some(([key, value]) => value !== undefined &&
+    (!Object.hasOwn(result, key) || hasDroppedFields(value, result[key])));
 }
 
 /**
  * Validates a Gemini API key using Big Model & Flash candidates.
  */
-export async function testGeminiApiKey(apiKey: string, model = 'gemini-2.5-flash'): Promise<{ valid: boolean; modelVerified?: string; error?: string }> {
+export async function testGeminiApiKey(apiKey: string, model = 'gemini-3.5-flash'): Promise<{ valid: boolean; modelVerified?: string; error?: string }> {
   if (!apiKey || !apiKey.trim()) {
     return { valid: false, error: 'API key cannot be empty' };
   }
 
   const cleanKey = apiKey.trim();
   const resolved = resolveGeminiModel(model);
-  const testCandidates = [resolved, 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-1.5-flash-8b'];
+  const testCandidates = [resolved, 'gemini-3.5-flash', 'gemini-3.1-flash-lite'];
   const uniqueModels = Array.from(new Set(testCandidates));
 
   let lastError = '';

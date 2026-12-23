@@ -222,7 +222,7 @@ Connecting to Localhost:3000 market candle database...`)
         status: "200 OK",
         engine: "AlgoText Quantitative Engine v2.5 (Localhost:3000)",
         venue: selectedExchangeMeta.name,
-        exchangePing: `${selectedExchangeMeta.estPingMs}ms`,
+        dataset: "Synthetic historical simulation",
         pair: tradingPair,
         timeframe,
         lookbackDays: `${lookbackDays} Days`,
@@ -305,7 +305,7 @@ Connecting to Localhost:3000 market candle database...`)
     try {
       let reqBody = {}
       if (apiEndpoint === "/api/v1/orders") {
-        reqBody = { symbol: tradingPair, side: "buy", type: "market", quantity: 0.5, leverage }
+        reqBody = { mode: "paper", symbol: tradingPair, side: "buy", type: "market", quantity: 0.5, leverage }
       } else if (apiEndpoint === "/api/parse-strategy") {
         reqBody = { text: "Buy BTC when 50 EMA crosses above 200 EMA with 2% stop loss" }
       } else {
@@ -316,7 +316,7 @@ Connecting to Localhost:3000 market candle database...`)
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Authorization": "Bearer at_admin_master_secret"
+          "Authorization": apiEndpoint === "/api/v1/orders" ? "Bearer at_live_paper_preview_key" : "Bearer at_admin_master_secret"
         },
         body: JSON.stringify(reqBody)
       })
@@ -764,7 +764,7 @@ Connecting to Localhost:3000 market candle database...`)
                   onChange={(e) => setApiEndpoint(e.target.value as any)}
                   className="bg-bg-surface border border-bg-border rounded-lg px-3 py-1.5 font-bold text-accent-blue focus:outline-none cursor-pointer"
                 >
-                  <option value="/api/v1/orders">POST /api/v1/orders (Place Order)</option>
+                  <option value="/api/v1/orders">POST /api/v1/orders (Paper Request)</option>
                   <option value="/api/parse-strategy">POST /api/parse-strategy (NLP Parser)</option>
                   <option value="/api/quant-engine">POST /api/quant-engine (Run Backtest)</option>
                 </select>

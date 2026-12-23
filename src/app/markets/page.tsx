@@ -12,6 +12,10 @@ import { useState, useEffect, memo, useMemo } from "react"
 import { motion } from "framer-motion"
 
 import { ALL_ASSETS, Asset, MarketSegment } from "@/lib/constants/assets"
+import { formatMarketPrice, formatQuoteVolume, spotVenues, type SpotVenue } from '@/lib/prices/marketQuote'
+import { useSpotQuotes } from '@/lib/prices/useSpotQuotes'
+import { usePaperTradingStore } from '@/store/usePaperTradingStore'
+import { useExchangeStore } from '@/store/useExchangeStore'
 import { useWatchlistStore } from "@/store/useWatchlistStore"
 
 const GrowthChart = dynamic(
@@ -22,6 +26,7 @@ const GrowthChart = dynamic(
 interface MarketDisplayData extends Asset {
   price: number;
   change: number;
+  source?: SpotVenue;
   isPositive: boolean;
   volume: string;
 }
@@ -43,8 +48,8 @@ const TickerRow = memo(function TickerRow({
     if (market.price === 0) return; 
     const prevPrice = prevPriceRef.current;
     
-    if (market.price > prevPrice) setFlash("rgba(34, 197, 94, 0.15)") // Green
-    else if (market.price < prevPrice) setFlash("rgba(239, 68, 68, 0.15)") // Red
+    if (prevPrice > 0 && market.price > prevPrice) setFlash("rgba(34, 197, 94, 0.15)") // Green
+    else if (prevPrice > 0 && market.price < prevPrice) setFlash("rgba(239, 68, 68, 0.15)") // Red
     
     prevPriceRef.current = market.price;
 
@@ -103,20 +108,21 @@ const TickerRow = memo(function TickerRow({
       </td>
 
       {/* Price */}
-      <td className="px-5 py-4 font-mono text-[14px] font-bold text-text-primary">
-        ${market.price > 0 ? market.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: market.price < 1 ? 4 : 2 }) : "---"}
+      <td className="px-5 py-4 font-mono text-[14px] font-bold text-text-primary" title={market.source ? spotVenues[market.source] + " Spot" : "Price unavailable"}>
+        {formatMarketPrice(market.price || undefined, market.symbol)}
       </td>
 
       {/* 24h Change */}
       <td className={`px-5 py-4 font-mono text-[13.5px] font-bold ${market.isPositive ? 'text-accent-green' : 'text-accent-red'}`}>
         <div className="flex items-center">
-          {market.isPositive ? <ArrowUpRight className="mr-0.5 h-4 w-4" /> : <ArrowDownRight className="mr-0.5 h-4 w-4" />}
-          {market.isPositive ? "+" : ""}{market.change.toFixed(2)}%
+          {market.source
+            ? <>{market.isPositive ? <ArrowUpRight className="mr-0.5 h-4 w-4" /> : <ArrowDownRight className="mr-0.5 h-4 w-4" />}{market.isPositive ? '+' : ''}{market.change.toFixed(2)}%</>
+            : '—'}
         </div>
       </td>
 
       {/* Market Cap */}
-      <td className="px-5 py-4 font-mono text-[14px] font-bold text-text-primary">
+      <td className="px-5 py-4 font-mono text-[14px] font-bold text-text-primary" title="Estimated from the live quote and catalogued circulating supply">
         {market.marketCapFormatted || (market.marketCap ? `$${(market.marketCap / 1e9).toFixed(2)}B` : '---')}
       </td>
 
@@ -142,6 +148,9 @@ const TickerRow = memo(function TickerRow({
 export default function MarketsPage() {
   const { address, isConnected } = useAccount()
   const { data: balanceData } = useBalance({ address })
+  const demoBalance = usePaperTradingStore(state => state.balance)
+  const exchangeAccount = useExchangeStore(state => state.accounts.find(account =>
+    account.id === state.activeAccountId && account.status === 'CONNECTED'))
   
   const { watchlistedSymbols, addWatchlist, removeWatchlist, isWatchlisted } = useWatchlistStore()
   
@@ -151,56 +160,23 @@ export default function MarketsPage() {
   const [sortBy, setSortBy] = useState<'RANK' | 'PRICE' | 'CHANGE' | 'MARKET_CAP' | 'VOLUME'>('RANK')
   const [accountMode, setAccountMode] = useState<'LIVE' | 'DEMO'>('LIVE')
   
-  // Initialize market data map with rich assets
-  const [marketDataMap, setMarketDataMap] = useState<Record<string, MarketDisplayData>>(() => {
-    const initialMap: Record<string, MarketDisplayData> = {}
-    ALL_ASSETS.forEach(asset => {
-      initialMap[asset.symbol] = {
-        ...asset,
-        price: asset.price || 100,
-        change: asset.change24h !== undefined ? asset.change24h : (Math.random() * 4) - 1.5,
-        isPositive: (asset.change24h !== undefined ? asset.change24h : 1) >= 0,
-        volume: asset.volume24hFormatted || `$${(Math.random() * 10 + 1).toFixed(1)}B`
-      }
-    })
-    return initialMap
-  })
-
-  // Poll live data from internal market-tickers API (all 105 tokens)
-  useEffect(() => {
-    const fetchMarkets = async () => {
-      try {
-        const response = await fetch('/api/market-tickers')
-        if (response.ok) {
-          const data = await response.json()
-          if (data && data.tickers) {
-            setMarketDataMap(prev => {
-              const newMap = { ...prev }
-              Object.keys(data.tickers).forEach(pair => {
-                const item = data.tickers[pair]
-                if (newMap[pair]) {
-                  newMap[pair] = {
-                    ...newMap[pair],
-                    price: item.price,
-                    change: item.change24h,
-                    isPositive: item.isPositive,
-                    volume: item.volume24hFormatted || newMap[pair].volume
-                  }
-                }
-              })
-              return newMap
-            })
-          }
-        }
-      } catch {
-        // Fallback to baseline
-      }
+  const { tickers } = useSpotQuotes()
+  const marketData = useMemo<MarketDisplayData[]>(() => ALL_ASSETS.map(asset => {
+    const quote = tickers?.[asset.symbol]
+    const marketCap = quote && asset.circulatingSupply ? quote.price * asset.circulatingSupply : undefined
+    return {
+      ...asset,
+      price: quote?.price ?? 0,
+      change: quote?.change24h ?? 0,
+      isPositive: (quote?.change24h ?? 0) >= 0,
+      source: quote?.source,
+      marketCap,
+      marketCapFormatted: marketCap === undefined ? undefined : formatQuoteVolume(marketCap, asset.symbol),
+      volume24h: quote?.quoteVolume,
+      volume24hFormatted: undefined,
+      volume: quote ? formatQuoteVolume(quote.quoteVolume, asset.symbol) : '—',
     }
-
-    fetchMarkets()
-    const interval = setInterval(fetchMarkets, 4000)
-    return () => clearInterval(interval)
-  }, [])
+  }), [tickers])
 
   const handleToggleWatchlist = (e: React.MouseEvent, symbol: string) => {
     e.stopPropagation()
@@ -220,7 +196,7 @@ export default function MarketsPage() {
 
   // Filtered & Sorted markets
   const displayedMarkets = useMemo(() => {
-    let list = Object.values(marketDataMap)
+    let list = [...marketData]
 
     if (activeTab === 'WATCHLIST') {
       list = list.filter(m => isWatchlisted(m.symbol))
@@ -250,7 +226,7 @@ export default function MarketsPage() {
     })
 
     return list
-  }, [marketDataMap, activeTab, selectedSegment, searchQuery, sortBy, isWatchlisted])
+  }, [marketData, activeTab, selectedSegment, searchQuery, sortBy, isWatchlisted])
 
   return (
     <div className="flex min-h-[calc(100vh-64px)] w-full flex-col bg-bg-base p-6 lg:p-8 overflow-y-auto">
@@ -282,16 +258,14 @@ export default function MarketsPage() {
             
             <div className="mt-6 flex flex-col">
               <span className="font-mono text-[34px] font-extrabold text-text-primary tracking-tight">
-                {accountMode === 'DEMO' 
-                  ? "$100,000.00" 
-                  : (isConnected && balanceData ? `${Number(balanceData.formatted).toLocaleString(undefined, { maximumFractionDigits: 4 })} ${balanceData.symbol}` : "$42,850.50 USDT")
-                }
+                {accountMode === 'DEMO' ? formatMarketPrice(demoBalance)
+                  : isConnected && balanceData ? `${Number(balanceData.formatted).toLocaleString(undefined, { maximumFractionDigits: 4 })} ${balanceData.symbol}`
+                    : exchangeAccount ? `${exchangeAccount.balanceUsdt.toLocaleString()} USDT` : '—'}
               </span>
               <span className="flex items-center text-xs text-text-tertiary mt-1">
-                {accountMode === 'DEMO' 
-                  ? "Sandbox Margin Balance" 
-                  : (isConnected ? "Web3 Wallet Connected" : "Binance Pro Connected ($42.8k)")
-                }
+                {accountMode === 'DEMO' ? 'Sandbox Balance'
+                  : isConnected ? 'Web3 Wallet Connected'
+                    : exchangeAccount ? `${exchangeAccount.name} · verified balance` : 'No account connected'}
               </span>
             </div>
           </div>
@@ -301,15 +275,15 @@ export default function MarketsPage() {
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold uppercase tracking-wider text-text-secondary flex items-center gap-1.5">
                   <TrendingUp className="h-4 w-4 text-accent-green" />
-                  Top 100 Crypto Market Breadth
+                  Crypto Market Breadth
                 </span>
               </div>
               <span className="text-xs font-mono font-bold text-accent-blue bg-accent-blue/10 px-2.5 py-0.5 rounded-full border border-accent-blue/20">
-                105 Active Tokens
+                {Object.keys(tickers ?? {}).length} Priced Pairs
               </span>
             </div>
             <div className="h-[140px] w-full">
-              <GrowthChart />
+              <GrowthChart quotes={tickers} />
             </div>
           </div>
         </div>
@@ -431,7 +405,7 @@ export default function MarketsPage() {
           {/* Footer count */}
           <div className="px-6 py-3 border-t border-bg-border bg-bg-surface text-xs font-mono text-text-tertiary flex items-center justify-between">
             <span>Showing {displayedMarkets.length} of {ALL_ASSETS.length} cryptocurrencies</span>
-            <span>Live WebSockets feed via Binance & OKX</span>
+            <span>Live spot quotes from public exchange feeds</span>
           </div>
 
         </div>

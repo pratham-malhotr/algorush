@@ -4,6 +4,7 @@ import * as React from "react"
 import { X, Play, ShieldCheck, AlertCircle, CheckCircle2, RefreshCw, Cpu, Layers, DollarSign, Zap } from "lucide-react"
 import { useBuilderStore } from "@/store/useBuilderStore"
 import { useExchangeStore } from "@/store/useExchangeStore"
+import { paperStrategyError } from '@/lib/paper/strategy'
 import { usePaperTradingStore } from "@/store/usePaperTradingStore"
 import { useRouter } from "next/navigation"
 import { toast } from "sonner"
@@ -16,13 +17,13 @@ interface DeployStrategyModalProps {
 export function DeployStrategyModal({ isOpen, onClose }: DeployStrategyModalProps) {
   const router = useRouter()
   const { strategyDSL, strategyName, tradingPair, allocation, validateGraph } = useBuilderStore()
-  const { accounts, activeAccountId, getActiveAccount, setIsConnectModalOpen } = useExchangeStore()
+  const { getActiveAccount, setIsConnectModalOpen, testConnection } = useExchangeStore()
   const { deployStrategy } = usePaperTradingStore()
 
   const activeAccount = getActiveAccount()
 
   const [deploymentTarget, setDeploymentTarget] = React.useState<"binance_futures" | "binance_spot" | "paper">(
-    activeAccount ? "binance_futures" : "paper"
+    "paper"
   )
   const [leverage, setLeverage] = React.useState<number>(10)
   const [marginType, setMarginType] = React.useState<"CROSS" | "ISOLATED">("CROSS")
@@ -39,26 +40,31 @@ export function DeployStrategyModal({ isOpen, onClose }: DeployStrategyModalProp
 
   const handleRunPreflight = async () => {
     setPreflightStatus({ status: "running", checks: [] })
-    await new Promise(r => setTimeout(r, 600))
-
+    const paper = deploymentTarget === 'paper'
+    const paperError = paper && strategyDSL ? paperStrategyError(strategyDSL) : undefined
+    if (paperError) toast.error(paperError)
+    const marketAvailable = paper && !!strategyDSL && !paperError &&
+      await fetch('/api/paper-market?' + new URLSearchParams({ symbol: strategyDSL.instruments[0].symbol }), {
+        signal: AbortSignal.timeout(7_000),
+      }).then(result => result.ok).catch(() => false)
+    const accountVerified = !paper && activeAccount?.exchangeId === 'binance' &&
+      await testConnection(activeAccount.id).catch(() => false)
     const checks = [
-      { label: "Graph Connectivity & Logic Compile", passed: graphHealth.isValid },
-      { 
-        label: deploymentTarget === "paper" 
-          ? "Paper Trading Virtual Engine ($100,000 USD Sandbox Allocation)" 
-          : `Target Exchange Credentials (${activeAccount?.name || 'Binance'})`, 
-        passed: deploymentTarget === "paper" ? true : !!activeAccount 
-      },
-      { label: "Pre-trade Risk & SL/TP Bracket Parameters", passed: !!strategyDSL?.riskParameters },
-      { label: "Binance API Rate Limit & Latency Test (<20ms)", passed: true },
-      { label: "RSA Signature & Withdrawal Scope Lock Safety Check", passed: true },
+      { label: 'Graph Connectivity & Logic Compile', passed: graphHealth.isValid },
+      ...(paper ? [
+        { label: 'Paper strategy rules', passed: !!strategyDSL && !paperError },
+        { label: 'Fresh Binance Spot trade', passed: marketAvailable },
+      ] : [
+        { label: 'Binance account read access', passed: accountVerified },
+        { label: 'Live strategy execution unavailable', passed: false },
+      ]),
     ]
 
     const allPassed = checks.every(c => c.passed)
     setPreflightStatus({ status: allPassed ? "passed" : "failed", checks })
 
     if (allPassed) {
-      toast.success(deploymentTarget === "paper" ? "Pre-flight passed! Ready to deploy to Paper Sandbox." : "Pre-flight checks passed! Ready to deploy live.")
+      toast.success("Pre-flight passed. Ready for Paper Sandbox.")
     } else {
       toast.error("Pre-flight check failed. Fix highlighted errors before deploying.")
     }
@@ -70,24 +76,15 @@ export function DeployStrategyModal({ isOpen, onClose }: DeployStrategyModalProp
       return
     }
 
-    if (deploymentTarget !== "paper" && !activeAccount) {
-      toast.error("Connect your Binance / Exchange API account first!")
-      setIsConnectModalOpen(true, "binance")
+    if (deploymentTarget !== 'paper') {
+      toast.error('Exchange connections verify account access. Live strategy execution is unavailable.')
       return
     }
 
     setIsDeploying(true)
     try {
-      await new Promise(r => setTimeout(r, 1000))
-      deployStrategy(strategyDSL)
-
-      if (deploymentTarget === "binance_futures") {
-        toast.success(`🚀 Strategy '${strategyName}' deployed to Binance Futures (${leverage}x ${marginType})! Worker active.`)
-      } else if (deploymentTarget === "binance_spot") {
-        toast.success(`🚀 Strategy '${strategyName}' deployed to Binance Spot Live Execution Engine!`)
-      } else {
-        toast.success(`🚀 Strategy '${strategyName}' deployed to Paper Trading Sandbox ($100,000 USD Balance)!`)
-      }
+      deployStrategy(strategyDSL, { validate: true })
+      toast.success(`Strategy '${strategyName}' started in Paper Sandbox.`)
 
       onClose()
       router.push("/dashboard")
@@ -111,7 +108,7 @@ export function DeployStrategyModal({ isOpen, onClose }: DeployStrategyModalProp
               </span>
             </h2>
             <p className="text-[12px] text-text-secondary mt-0.5">
-              Launch <strong className="text-text-primary">{strategyName}</strong> on Binance or Paper Trading Execution Workers.
+              Run <strong className="text-text-primary">{strategyName}</strong> in Paper Sandbox or verify Binance account access.
             </p>
           </div>
           <button onClick={onClose} className="rounded-lg p-2 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary">
@@ -322,7 +319,7 @@ export function DeployStrategyModal({ isOpen, onClose }: DeployStrategyModalProp
             </button>
             <button
               onClick={handleDeploy}
-              disabled={isDeploying || (deploymentTarget !== "paper" && !activeAccount)}
+              disabled={isDeploying || deploymentTarget !== "paper"}
               className="flex items-center gap-2 rounded-xl bg-accent-green px-6 py-2.5 text-[13px] font-bold text-white hover:bg-green-600 shadow-lg shadow-green-500/20 disabled:opacity-50 transition-all cursor-pointer"
             >
               {isDeploying ? (

@@ -36,8 +36,8 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
   const symbol = strategy.instruments?.[0]?.symbol || 'BTC/USDT'
   const tf = strategy.timeframe || '1h'
   const lev = strategy.action?.leverage || strategy.riskParameters?.leverage || 1
-  const sl = strategy.riskParameters?.stopLossPercentage || 3
-  const tp = strategy.riskParameters?.takeProfitPercentage || 6
+  const sl = strategy.riskParameters?.stopLossPercentage
+  const tp = strategy.riskParameters?.takeProfitPercentage
   const trail = strategy.riskParameters?.trailingStopPercentage
 
   // Deploy to Paper Trading Sandbox
@@ -45,7 +45,7 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
     setIsDeployingPaper(true)
     try {
       await new Promise(r => setTimeout(r, 600))
-      deployStrategy(strategy)
+      deployStrategy(strategy, { validate: true })
       toast.success(`🚀 '${strategy.name}' deployed to Paper Trading Sandbox with $100k balance!`)
       setIsBuildupHubOpen(false)
     } catch (err: any) {
@@ -142,7 +142,7 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
               </span>
 
               <span className="px-2.5 py-1 rounded-lg font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                🛡️ SL {sl}% | TP {tp}% {trail ? `| Trail ${trail}%` : ''}
+                🛡️ SL {sl === undefined ? "—" : sl + "%"} | TP {tp === undefined ? "—" : tp + "%"} {trail ? `| Trail ${trail}%` : ''}
               </span>
             </div>
 

@@ -40,7 +40,8 @@ export function runGeneticOptimization(
   generations: number = 30,
   populationSize: number = 20
 ): OptimizationResult {
-  const data = generateMockData(90, 64000);
+  const timeframe = strategy?.timeframe ?? '15m';
+  const data = generateMockData(90, 64000, timeframe);
   const baseline = runLocalBacktest(strategy, data);
 
   const baselineSharpe = parseFloat(baseline.metrics.sharpeRatio) || 1.2;
@@ -65,6 +66,7 @@ export function runGeneticOptimization(
         name: `${strategy?.name || 'Custom'} (Gen ${g} Opt ${i + 1})`,
         description: strategy?.description || 'Optimized AI genetic strategy',
         instruments: strategy?.instruments || [{ symbol: 'BTC/USDT', assetClass: 'CRYPTO' }],
+        timeframe,
         action: strategy?.action || { type: 'BUY', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 50 },
         entryConditions: [
           {

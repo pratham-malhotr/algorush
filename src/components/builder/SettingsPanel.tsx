@@ -14,6 +14,21 @@ import { toast } from "sonner"
 export function SettingsPanel() {
   const router = useRouter()
   const deployStrategy = usePaperTradingStore(state => state.deployStrategy)
+
+  function startPaperStrategy(successMessage: string) {
+    if (!strategyDSL) {
+      toast.error('Please configure a valid strategy graph first!');
+      return;
+    }
+    try {
+      deployStrategy(strategyDSL, { validate: true });
+      toast.success(successMessage);
+      router.push('/dashboard');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not start the paper strategy.');
+    }
+  }
+
   const { 
     exchange, setExchange,
     tradingPair, setTradingPair,
@@ -167,15 +182,7 @@ export function SettingsPanel() {
       <div className="mt-auto pt-4 border-t border-bg-border">
         <Button 
           className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold h-10 rounded-xl shadow-md shadow-emerald-500/20 text-xs transition-all flex items-center justify-center gap-2"
-          onClick={() => {
-            if (strategyDSL) {
-              deployStrategy(strategyDSL);
-              toast.success(`⚡ Deployed ${strategyDSL.name} into Paper Sandbox with $${((100000 * allocation) / 100).toLocaleString()}!`);
-              router.push('/dashboard');
-            } else {
-              toast.error('Please configure a valid strategy graph first!');
-            }
-          }}
+          onClick={() => startPaperStrategy(`⚡ Deployed ${strategyDSL?.name} into Paper Sandbox!`)}
         >
           <Zap className="h-3.5 w-3.5 fill-current" />
           <span>DEPLOY TO SANDBOX</span>
@@ -186,13 +193,7 @@ export function SettingsPanel() {
       <ComplianceAuditModal
         isOpen={isAuditModalOpen}
         onClose={() => setIsAuditModalOpen(false)}
-        onProceedToDeploy={() => {
-          if (strategyDSL) {
-            deployStrategy(strategyDSL);
-            toast.success(`⚡ Deployed ${strategyDSL.name} after compliance approval!`);
-            router.push('/dashboard');
-          }
-        }}
+        onProceedToDeploy={() => startPaperStrategy(`⚡ Deployed ${strategyDSL?.name} after compliance approval!`)}
       />
 
     </div>
