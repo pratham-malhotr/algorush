@@ -8,6 +8,7 @@ import { DELETE as remove, GET as read, PUT as update } from '../src/app/api/str
 import { GET as list, POST as create } from '../src/app/api/strategies/route'
 import { compilePlainEnglish } from '../src/lib/parser/plainEnglish'
 import { asUser, closePool, getPool } from '../src/lib/server/db'
+import { consume, limits } from '../src/lib/server/rateLimit'
 import { tradingHalted } from '../src/lib/server/strategies'
 import { migrate } from '../scripts/migrate'
 
@@ -134,4 +135,30 @@ test('the kill switch starts engaged, persists, and is audited', { skip }, async
   assert.equal(await tradingHalted(), true)
   const { rows } = await getPool().query(`SELECT action FROM audit_log WHERE actor = 'admin' ORDER BY id`)
   assert.deepEqual(rows.map(row => row.action), ['trading.resumed', 'trading.halted'])
+})
+
+test('password sign-in cannot avoid the per-account limit', { skip }, async t => {
+  const hops = process.env.TRUSTED_PROXY_HOPS
+  process.env.TRUSTED_PROXY_HOPS = '1'
+  t.after(() => { if (hops === undefined) delete process.env.TRUSTED_PROXY_HOPS; else process.env.TRUSTED_PROXY_HOPS = hops })
+  const send = (address: number, body: BodyInit, type = 'application/json', path = '/api/auth/sign-in/email') => authPost(new Request('http://localhost' + path, {
+    method: 'POST', body, duplex: 'half',
+    headers: { host: 'localhost', origin: 'http://localhost', 'content-type': type, 'x-forwarded-for': `198.51.100.${address}` },
+  } as RequestInit))
+  const guess = { email: 'grace@example.com', password: 'wrong wrong wrong' }
+
+  assert.equal((await send(1, new URLSearchParams(guess).toString(), 'application/x-www-form-urlencoded')).status, 400)
+  const oversized = new Blob([JSON.stringify({ ...guess, padding: 'x'.repeat(20_000) })]).stream()
+  assert.equal((await send(2, oversized)).status, 400)
+  assert.equal((await send(3, '{}', 'application/json', '/api/auth/sign-in/email/')).status, 400)
+
+  // Ten guesses from one address, with the email written differently, then a block for that address only.
+  const statuses: number[] = []
+  for (let i = 0; i < 11; i++) statuses.push((await send(10, JSON.stringify({ ...guess, email: i % 2 ? guess.email : 'GRACE@example.com' }))).status)
+  assert.deepEqual([...new Set(statuses.slice(0, 10))], [401])
+  assert.equal(statuses[10], 429)
+  assert.equal((await send(11, JSON.stringify(guess))).status, 401, 'the owner is not locked out')
+
+  while ((await consume(limits.accountTotal, guess.email)).allowed);
+  assert.equal((await send(12, JSON.stringify(guess))).status, 429, 'guessing from many addresses is capped')
 })

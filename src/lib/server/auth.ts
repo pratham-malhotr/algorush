@@ -33,10 +33,12 @@ export function createAuth() {
   })
 }
 
-let auth: ReturnType<typeof createAuth> | undefined
+let current: { pool: ReturnType<typeof getPool>; auth: ReturnType<typeof createAuth> } | undefined
 
 export function getAuth() {
-  return auth ??= createAuth()
+  const pool = getPool()
+  if (current?.pool !== pool) current = { pool, auth: createAuth() } // A closed pool cannot be reused.
+  return current.auth
 }
 
 /** Returns the signed-in user, or the response that refuses the request. */

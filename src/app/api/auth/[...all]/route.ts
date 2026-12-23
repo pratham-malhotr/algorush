@@ -1,6 +1,6 @@
 import { authConfigured, getAuth } from '@/lib/server/auth'
 import { readJson } from '@/lib/server/body'
-import { consume, limited, limits, tooMany } from '@/lib/server/rateLimit'
+import { clientAddress, consume, limited, limits, tooMany } from '@/lib/server/rateLimit'
 
 const unavailable = () => Response.json({ error: 'Accounts are not configured.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } })
 
@@ -13,12 +13,23 @@ export async function POST(request: Request) {
   if (!authConfigured()) return unavailable()
   const denied = await limited(request, limits.credentials)
   if (denied) return denied
-  if (Number(request.headers.get('content-length')) > 16_384) return Response.json({ error: 'Request too large.' }, { status: 413 })
-  // Guessing one account's password from many addresses is limited too.
-  const body = await readJson(request.clone(), 16_384)
-  if (typeof body?.email === 'string') {
-    const { allowed, retryAfter } = await consume(limits.account, body.email.trim().toLowerCase())
-    if (!allowed) return tooMany(retryAfter)
+  // The body is read once and only that copy is forwarded, so the limiter and the handler always see the same email.
+  const body = await readJson(request, 16_384)
+  if (/\/sign-(?:in|up)\/email\/*$/.test(new URL(request.url).pathname) && typeof body?.email !== 'string') {
+    return Response.json({ error: 'Send a JSON body with an email and password.' }, { status: 400, headers: { 'Cache-Control': 'no-store' } })
   }
-  return getAuth().handler(request)
+  if (typeof body?.email === 'string') {
+    const email = body.email.trim().toLowerCase()
+    // The strict limit is per address, so a stranger who knows an email cannot lock its owner out.
+    // The wide one only stops guessing spread over many addresses.
+    for (const [rule, subject] of [[limits.account, `${email} ${clientAddress(request)}`], [limits.accountTotal, email]] as const) {
+      const { allowed, retryAfter } = await consume(rule, subject)
+      if (!allowed) return tooMany(retryAfter)
+    }
+  }
+  const headers = new Headers(request.headers)
+  headers.set('content-type', 'application/json')
+  headers.delete('content-length')
+  headers.delete('transfer-encoding')
+  return getAuth().handler(new Request(request.url, { method: 'POST', headers, body: JSON.stringify(body ?? {}) }))
 }
