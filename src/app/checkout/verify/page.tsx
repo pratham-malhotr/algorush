@@ -5,7 +5,6 @@ import { motion, AnimatePresence } from "framer-motion"
 import { CheckCircle2, Loader2, ShieldCheck, Activity, Box, Cpu, Bitcoin, ExternalLink, Copy, ArrowRight, Download, Receipt, Sparkles } from "lucide-react"
 import { useSearchParams } from "next/navigation"
 import { useAuthStore } from "@/store/useAuthStore"
-import { MERCHANT_BTC_ADDRESS } from "@/lib/payments/btc"
 import { toast } from "sonner"
 import Link from "next/link"
 
@@ -144,10 +143,6 @@ function CheckoutVerifyContent() {
             <div className="flex items-center justify-between text-xs">
               <span className="text-text-tertiary uppercase font-bold text-[10px]">Settlement Amount</span>
               <span className="font-mono font-bold text-amber-500">{amountBTC} BTC <span className="text-text-secondary font-normal">(${amountUSD}.00 USD)</span></span>
-            </div>
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-text-tertiary uppercase font-bold text-[10px]">Merchant Wallet</span>
-              <span className="font-mono text-text-secondary text-[11px] truncate max-w-[240px]">{MERCHANT_BTC_ADDRESS}</span>
             </div>
             <div className="flex items-center justify-between text-xs pt-1 border-t border-bg-border/60">
               <span className="text-text-tertiary uppercase font-bold text-[10px]">TxID / Hash</span>

@@ -108,6 +108,8 @@ export function ExchangeConnectModal() {
   const [isTestnet, setIsTestnet] = React.useState(false)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [tab, setTab] = React.useState<"connect" | "manage">("connect")
+  // Phones show the list or the form, never both. Wider screens ignore this.
+  const [phoneDetail, setPhoneDetail] = React.useState(false)
   const [refreshingAccount, setRefreshingAccount] = React.useState<string | null>(null)
   const [keyVersion, setKeyVersion] = React.useState<'2' | '3'>('2')
   const [okxRegion, setOkxRegion] = React.useState<'global' | 'us-au' | 'eea'>('global')
@@ -124,7 +126,8 @@ export function ExchangeConnectModal() {
 
   React.useEffect(() => {
     if (isConnectModalOpen) void loadAccounts()
-  }, [isConnectModalOpen, loadAccounts])
+    setPhoneDetail(isConnectModalOpen && !!selectedExchangeForModal)
+  }, [isConnectModalOpen, loadAccounts, selectedExchangeForModal])
 
   React.useEffect(() => {
     if (selectedExchangeForModal) {
@@ -205,10 +208,10 @@ export function ExchangeConnectModal() {
 
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="flex h-[680px] w-full max-w-[960px] overflow-hidden rounded-2xl border border-bg-border bg-bg-surface shadow-2xl">
+      <div className="flex h-[680px] max-md:max-h-full w-full max-w-[960px] overflow-hidden rounded-2xl border border-bg-border bg-bg-surface shadow-2xl">
         
         {/* Left Sidebar - Exchanges List & Search */}
-        <div className="flex w-[320px] shrink-0 flex-col border-r border-bg-border bg-bg-base p-4">
+        <div className={`${phoneDetail ? "hidden" : "flex"} w-full shrink-0 flex-col border-r border-bg-border bg-bg-base p-4 md:flex md:w-[320px]`}>
           <div className="mb-3 flex items-center justify-between">
             <span className="text-[12px] font-bold uppercase tracking-wider text-text-secondary flex items-center gap-1.5">
               <Layers className="h-3.5 w-3.5 text-accent-blue" />
@@ -222,7 +225,7 @@ export function ExchangeConnectModal() {
                 Catalog ({ALL_EXCHANGES.length})
               </button>
               <button 
-                onClick={() => setTab("manage")}
+                onClick={() => { setTab("manage"); setPhoneDetail(true) }}
                 className={`px-2 py-0.5 text-[11px] font-semibold rounded transition-colors ${tab === "manage" ? "bg-accent-blue text-white" : "text-text-secondary hover:text-text-primary"}`}
               >
                 Active ({accounts.length})
@@ -289,6 +292,7 @@ export function ExchangeConnectModal() {
                     onClick={() => {
                       setSelectedExchange(ex.id)
                       setTab("connect")
+                      setPhoneDetail(true)
                     }}
                     className={`flex w-full items-center justify-between rounded-xl p-2.5 text-left transition-all ${
                       isSelected && tab === "connect"
@@ -340,7 +344,10 @@ export function ExchangeConnectModal() {
         </div>
 
         {/* Right Main Content */}
-        <div className="flex flex-1 flex-col overflow-hidden bg-bg-surface p-6">
+        <div className={`${phoneDetail ? "flex" : "hidden"} min-w-0 flex-1 flex-col overflow-hidden bg-bg-surface p-4 md:flex md:p-6`}>
+          <button type="button" onClick={() => setPhoneDetail(false)} className="mb-3 self-start text-[12px] font-semibold text-accent-blue md:hidden">
+            ← All exchanges
+          </button>
           <div className="flex items-center justify-between pb-4 border-b border-bg-border">
             <div>
               <h2 className="text-[18px] font-bold text-text-primary flex items-center gap-2">
@@ -390,7 +397,7 @@ export function ExchangeConnectModal() {
                             : "border-bg-border bg-bg-base hover:border-text-tertiary"
                         }`}
                       >
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between max-md:flex-wrap max-md:gap-3">
                           <div className="flex items-center gap-3">
                             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-blue/10 text-accent-blue font-bold text-lg">
                               {acc.exchangeId.charAt(0).toUpperCase()}
@@ -496,7 +503,7 @@ export function ExchangeConnectModal() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <div className="space-y-1.5">
                     <label className="text-[12px] font-semibold text-text-secondary">Account Label</label>
                     <input

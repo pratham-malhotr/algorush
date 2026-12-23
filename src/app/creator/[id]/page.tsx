@@ -43,11 +43,11 @@ export default function CreatorProfilePage({ params }: { params: Promise<{ id: s
             <div className="flex flex-wrap items-center justify-center md:justify-start gap-6">
               <div className="flex items-center gap-2 text-text-secondary">
                 <Users className="h-5 w-5 text-accent-blue" />
-                <span className="font-semibold text-text-primary">{creator.followers.toLocaleString()}</span> Followers
+                <span className="font-semibold text-text-primary">{creator.followers.toLocaleString()}</span> Example Followers
               </div>
               <div className="flex items-center gap-2 text-text-secondary">
                 <Briefcase className="h-5 w-5 text-accent-blue" />
-                <span className="font-semibold text-text-primary">{creator.aum}</span> Verified AUM
+                <span className="font-semibold text-text-primary">{creator.aum}</span> Example AUM
               </div>
             </div>
           </div>

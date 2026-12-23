@@ -38,9 +38,9 @@ interface MarketplaceState {
 
 // Mock Data
 const mockCreators: Record<string, CreatorProfile> = {
-  'c_1': { id: 'c_1', name: 'QuantWizard', username: '@quantwizard', followers: 14200, aum: '$4.2M', verified: true },
+  'c_1': { id: 'c_1', name: 'QuantWizard', username: '@quantwizard', followers: 14200, aum: '$4.2M', verified: false },
   'c_2': { id: 'c_2', name: 'AlphaSeeker', username: '@alphaseeker', followers: 850, aum: '$120K', verified: false },
-  'c_3': { id: 'c_3', name: 'Satoshi Trader', username: '@satoshi_trader', followers: 3200, aum: '$480K', verified: true },
+  'c_3': { id: 'c_3', name: 'Satoshi Trader', username: '@satoshi_trader', followers: 3200, aum: '$480K', verified: false },
   'c_4': { id: 'c_4', name: 'Yield Degen', username: '@yield_degen', followers: 1420, aum: '$210K', verified: false }
 };
 

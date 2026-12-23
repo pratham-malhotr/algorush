@@ -27,10 +27,10 @@ const FOUNDERS = [
 ]
 
 const STATS = [
-  { value: "$8.5M+", label: "Monthly Volume Processed" },
-  { value: "14.2ms", label: "P99 Execution Latency" },
-  { value: "60+", label: "Integrated CEX & DEX Venues" },
-  { value: "1,240+", label: "Live Quantitative Algos" }
+  { value: "$100K", label: "Paper Trading Balance" },
+  { value: "10", label: "Chart Timeframes" },
+  { value: "10", label: "Exchanges You Can Connect" },
+  { value: "100%", label: "Read-Only Exchange Access" }
 ]
 
 export default function AboutPage() {

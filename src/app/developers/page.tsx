@@ -1,26 +1,10 @@
 "use client"
 import * as React from 'react';
 import Link from 'next/link';
-import { Terminal, Key, ShieldCheck, Copy, Code, ArrowRight } from 'lucide-react';
+import { Terminal, Key, ShieldCheck, Code, ArrowRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { toast } from 'sonner';
 
 export default function DevelopersPage() {
-  const [apiKey, setApiKey] = React.useState<string | null>(null);
-
-  const generateKey = () => {
-    // Mock API Key generation
-    setApiKey(`at_live_${Math.random().toString(36).substr(2, 24)}`);
-    toast.success("New production API Key generated!");
-  };
-
-  const copyToClipboard = () => {
-    if (apiKey) {
-      navigator.clipboard.writeText(apiKey);
-      toast.success('API Key copied to clipboard!');
-    }
-  };
-
   return (
     <div className="min-h-screen bg-bg-base text-text-primary flex flex-col">
       <header className="h-16 border-b border-bg-border bg-bg-surface flex items-center px-8 shrink-0 justify-between">
@@ -46,18 +30,14 @@ export default function DevelopersPage() {
               <div>
                 <div className="text-sm font-semibold">Production API Key</div>
                 <div className="font-mono text-sm text-text-tertiary mt-1">
-                  {apiKey ? '••••••••••••••••••••••••' + apiKey.slice(-4) : 'No active keys'}
+                  Not available yet
                 </div>
               </div>
             </div>
             
-            {apiKey ? (
-              <Button variant="ghost" onClick={copyToClipboard}><Copy className="h-4 w-4 mr-2" /> Copy Secret Key</Button>
-            ) : (
-              <Button variant="primary" onClick={generateKey}><ShieldCheck className="h-4 w-4 mr-2" /> Generate Key</Button>
-            )}
+            <Button variant="primary" disabled><ShieldCheck className="h-4 w-4 mr-2" /> Generate Key</Button>
           </div>
-          {apiKey && <p className="text-xs text-accent-red mt-2">Make sure to copy your API key now. You won't be able to see it again!</p>}
+          <p className="text-xs text-text-tertiary mt-2">API keys are not available yet. The requests below show the planned format.</p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">

@@ -72,7 +72,7 @@ export default function StrategyDetailsPage({ params }: { params: Promise<{ id: 
         </Link>
         <div className="flex items-center gap-2">
           <Badge className="bg-emerald-500/10 text-emerald-400 border-emerald-500/30 text-xs">
-            Community Verified Model
+            Example Strategy
           </Badge>
         </div>
       </header>
@@ -105,7 +105,7 @@ export default function StrategyDetailsPage({ params }: { params: Promise<{ id: 
                   <span>Performance & Backtest Engine</span>
                 </h3>
                 <p className="text-xs text-text-secondary mt-1">
-                  Community audited metrics & real-time client-side backtest verification.
+                  Example figures, and a simulation on generated prices. Neither shows real performance.
                 </p>
               </div>
 
@@ -133,7 +133,7 @@ export default function StrategyDetailsPage({ params }: { params: Promise<{ id: 
             {/* Published Metrics */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6 p-4 rounded-xl bg-bg-base border border-bg-border">
               <div>
-                <div className="text-xs text-text-tertiary">Claimed Return</div>
+                <div className="text-xs text-text-tertiary">Example Return</div>
                 <div className="text-2xl font-mono font-bold text-emerald-400">
                   +{((strategy.metrics.monthlyReturn * strategy.metrics.liveDays) / 30).toFixed(1)}%
                 </div>
@@ -159,7 +159,7 @@ export default function StrategyDetailsPage({ params }: { params: Promise<{ id: 
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-emerald-400" />
                     <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                      Independent 90-Day Backtest Verified
+                      90-Day Simulation on Generated Prices
                     </span>
                   </div>
                   <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 text-[10px] font-mono">
@@ -200,7 +200,7 @@ export default function StrategyDetailsPage({ params }: { params: Promise<{ id: 
             <div className="h-40 rounded-xl bg-bg-base border border-bg-border flex items-center justify-center text-text-tertiary flex-col gap-2 relative overflow-hidden">
               <div className="absolute inset-0 bg-gradient-to-r from-emerald-500/5 via-transparent to-cyan-500/5" />
               <TrendingUp className="h-8 w-8 text-emerald-400/60" />
-              <span className="text-xs font-mono text-text-secondary">Simulated 90-Day Equity Curve Verified Active</span>
+              <span className="text-xs font-mono text-text-secondary">Example 90-Day Equity Curve</span>
             </div>
           </div>
 

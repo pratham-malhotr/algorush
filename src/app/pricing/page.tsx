@@ -9,7 +9,7 @@ import { toast } from "sonner"
 import { MERCHANT_BTC_ADDRESS } from "@/lib/payments/btc"
 
 const faqs = [
-  { question: "Can I pay using Bitcoin?", answer: "Yes! We accept direct on-chain Bitcoin (BTC) payments. Your transaction will be verified on the Bitcoin network and your account will be upgraded instantly upon confirmation." },
+  { question: "Can I pay using Bitcoin?", answer: "Not yet. Bitcoin payments are being built. Please do not send funds until they open." },
   { question: "Can I cancel my subscription?", answer: "Yes, you can cancel your subscription at any time. Your access will remain active until the end of your current billing period." },
   { question: "What is included in the free trial?", answer: "The 14-day free trial gives you full access to all Pro features. You can build, backtest, and run live strategies to see the value before paying." },
   { question: "How does premium execution routing work?", answer: "Premium routing reduces latency by connecting directly to exchange APIs through our dedicated institutional-grade servers, ensuring faster trade execution." },
@@ -147,7 +147,7 @@ export default function PricingPage() {
             initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-accent-blue/10 border border-accent-blue/20 text-accent-blue text-xs font-bold uppercase tracking-widest mb-8"
           >
-            <Shield className="h-4 w-4" /> Trusted by 1,500+ Traders
+            <Shield className="h-4 w-4" /> Read-Only Exchange Access
           </motion.div>
           <motion.h1 
             initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}

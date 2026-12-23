@@ -4,7 +4,6 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { Button } from '@/components/ui/button';
 import { Check, Bitcoin, ShieldCheck, Receipt, ExternalLink } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { MERCHANT_BTC_ADDRESS } from '@/lib/payments/btc';
 import Link from 'next/link';
 
 const plans = [
@@ -50,7 +49,7 @@ export default function BillingPage() {
         <div className="text-center mb-10">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-amber-500 text-xs font-bold mb-4">
             <Bitcoin className="h-3.5 w-3.5" />
-            <span>Bitcoin Native Settlement Supported</span>
+            <span>Bitcoin Payments Coming Soon</span>
           </div>
           <h1 className="text-4xl font-extrabold mb-3">Subscription & Billing</h1>
           <p className="text-text-secondary">
@@ -135,16 +134,6 @@ export default function BillingPage() {
               </div>
             );
           })}
-        </div>
-
-        {/* Merchant Wallet Info Footer */}
-        <div className="mt-12 p-6 rounded-2xl bg-bg-surface border border-bg-border text-center">
-          <span className="text-[11px] font-bold text-text-tertiary uppercase tracking-wider block mb-1">
-            Official Merchant Bitcoin Settlement Wallet
-          </span>
-          <code className="font-mono text-xs font-bold text-amber-500 bg-bg-base px-3 py-1.5 rounded-lg border border-bg-border inline-block select-all">
-            {MERCHANT_BTC_ADDRESS}
-          </code>
         </div>
       </div>
     </div>

@@ -3,11 +3,12 @@
 import * as React from "react"
 import { useInView } from "framer-motion"
 
+// Facts about the product. Usage numbers can return once they are measured.
 const STATS = [
-  { value: 8500000, label: "Volume Traded", prefix: "$", suffix: "M+", divisor: 1000000, decimals: 1 },
-  { value: 1240, label: "Strategies Created", prefix: "", suffix: "+", divisor: 1, decimals: 0 },
-  { value: 432, label: "Active Traders", prefix: "", suffix: "", divisor: 1, decimals: 0 },
-  { value: 100, label: "Execution Uptime", prefix: "", suffix: "%", divisor: 1, decimals: 0 },
+  { value: 10, label: "Exchanges You Can Connect", prefix: "", suffix: "", divisor: 1, decimals: 0 },
+  { value: 100000, label: "Paper Trading Balance", prefix: "$", suffix: "K", divisor: 1000, decimals: 0 },
+  { value: 10, label: "Chart Timeframes", prefix: "", suffix: "", divisor: 1, decimals: 0 },
+  { value: 100, label: "Read-Only Exchange Access", prefix: "", suffix: "%", divisor: 1, decimals: 0 },
 ]
 
 function CountUp({ value, divisor, decimals, inView }: { value: number; divisor: number; decimals: number; inView: boolean }) {
