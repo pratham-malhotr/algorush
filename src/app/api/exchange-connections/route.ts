@@ -5,6 +5,7 @@ import { isConnectableExchange, type VerifiedExchangeAccount } from '@/lib/excha
 import { isSameOriginExchangeRequest } from '@/lib/exchanges/sameOrigin'
 import { exchangeCookiePrefix, exchangeSessionsConfigured, exchangeSessionTime, openConnection, sealConnection } from '@/lib/exchanges/session'
 import { exchangeVerificationFailure, verifyExchangeAccount } from '@/lib/exchanges/verifyAccount'
+import { readJson } from '@/lib/server/body'
 import { limited, limits } from '@/lib/server/rateLimit'
 
 const routePath = '/api/exchange-connections'
@@ -45,7 +46,7 @@ export async function POST(request: NextRequest) {
   if (denied) return denied
   if (!isSameOriginExchangeRequest(request)) return response({ error: 'Open the connection form from AlgoText.' }, 403)
   if (!exchangeSessionsConfigured()) return response({ error: 'Exchange session storage is unavailable on this deployment.' }, 503)
-  const parsed = newConnection.safeParse(await request.json().catch(() => null))
+  const parsed = newConnection.safeParse(await readJson(request))
   if (!parsed.success) return response({ error: 'Enter valid credentials for a supported exchange.' }, 400)
   if (connections(request).length >= 6) return response({ error: 'Disconnect an existing account before adding another.' }, 409)
 

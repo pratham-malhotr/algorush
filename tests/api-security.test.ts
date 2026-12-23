@@ -3,6 +3,7 @@ import test from 'node:test'
 import { POST as checkout } from '../src/app/api/checkout/route'
 import { POST as killSwitch } from '../src/app/api/kill-switch/route'
 import { POST as parse } from '../src/app/api/parse-strategy/route'
+import { POST as backtest } from '../src/app/api/quant-engine/route'
 import { POST as createPayment } from '../src/app/api/payments/create/route'
 import { POST as verifyPayment } from '../src/app/api/payments/verify/route'
 import { POST as testClaude } from '../src/app/api/test-claude/route'
@@ -79,10 +80,42 @@ test('key checks never fall back to the platform key', async t => {
 })
 
 test('forged forwarding headers do not give a caller a new identity', t => {
-  environment(t, { VERCEL: undefined })
-  const from = (forged: string) => clientAddress(new Request('http://localhost', { headers: { 'x-forwarded-for': `${forged}, 203.0.113.7`, 'x-vercel-forwarded-for': forged } }))
-  assert.equal(from('1.1.1.1'), '203.0.113.7')
-  assert.equal(from('2.2.2.2'), '203.0.113.7')
+  environment(t, { VERCEL: undefined, TRUSTED_PROXY_HOPS: undefined })
+  const from = (value: string) => clientAddress(new Request('http://localhost', { headers: { 'x-forwarded-for': value, 'x-vercel-forwarded-for': value } }))
+  assert.equal(from('1.1.1.1'), 'unknown')
+  process.env.TRUSTED_PROXY_HOPS = '1'
+  assert.equal(from('1.1.1.1, 203.0.113.7'), '203.0.113.7')
+  assert.equal(from('2.2.2.2, 203.0.113.7'), '203.0.113.7')
+  assert.equal(from('2001:db8:1:2:aaaa::1'), from('2001:db8:1:2:bbbb:0:0:9'))
+  assert.notEqual(from('2001:db8:1:2::1'), from('2001:db8:1:3::1'))
+  assert.equal(from('not-an-address'), 'unknown')
+})
+
+test('production refuses platform AI spending without shared counters', async t => {
+  environment(t, { NODE_ENV: 'production', REDIS_URL: undefined, GROQ_API_KEY: 'platform-key' })
+  const upstream = t.mock.method(globalThis, 'fetch', async () => Response.json({}))
+  const response = await parse(post('/api/parse-strategy', { text: 'What is a candle?', model: 'groq-gpt-120b' }, { origin: 'https://localhost' }))
+  assert.equal(response.status, 503)
+  assert.equal(upstream.mock.callCount(), 0)
+})
+
+test('a flood of new callers cannot reset an exhausted limit', async t => {
+  environment(t, { REDIS_URL: undefined })
+  const rule = { name: 'flood', limit: 1, windowMs: 60_000 }
+  await consume(rule, 'victim')
+  for (let i = 0; i < 20_100; i++) await consume(rule, `caller-${i}`)
+  assert.equal((await consume(rule, 'victim')).allowed, false)
+})
+
+test('backtests reject oversized bodies and too many conditions before any market request', async t => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () => Response.json([]))
+  const compiled = compilePlainEnglish('Buy BTC/USDT on 15m when RSI(14) is below 30. Exit when RSI(14) is above 60. Use $400.')
+  assert.ok('strategy' in compiled)
+  const { strategy } = compiled
+  const many = { ...strategy, entryConditions: Array(200).fill(strategy.entryConditions[0]) }
+  assert.equal((await backtest(post('/api/quant-engine', { strategy: many }))).status, 400)
+  assert.equal((await backtest(post('/api/quant-engine', { padding: 'x'.repeat(300_000) }))).status, 400)
+  assert.equal(upstream.mock.callCount(), 0)
 })
 
 test('the limiter blocks after the limit and separates callers', async t => {
@@ -94,7 +127,7 @@ test('the limiter blocks after the limit and separates callers', async t => {
 test('padded prompts compile quickly and keep their meaning', () => {
   const prompt = 'Buy BTC/USDT on 15m when RSI(14) is below 30. Exit when RSI(14) is above 60. Use $400.'
   const started = performance.now()
-  for (const pad of [' ', '\t', '\n']) compilePlainEnglish(prompt.replace(' when', pad.repeat(5_500) + 'when'))
+  for (const pad of [' ', '\t', '\n', ',', '.', ';']) compilePlainEnglish(prompt.replace(' when', pad.repeat(5_500) + 'when'))
   assert.ok(performance.now() - started < 1_000)
   const plain = compilePlainEnglish(prompt)
   const padded = compilePlainEnglish(prompt.replaceAll(' ', '    '))

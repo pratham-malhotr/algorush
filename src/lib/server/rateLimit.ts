@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
+import { isIP, isIPv6 } from 'node:net'
 import Redis from 'ioredis'
 
 export interface RateLimit { name: string; limit: number; windowMs: number }
 export interface RateResult { allowed: boolean; retryAfter: number }
 
 const maxBuckets = 20_000
-const buckets = new Map<string, { count: number; resetAt: number }>()
+const rules = new Map<string, Map<string, { count: number; resetAt: number }>>()
 let redis: Redis | undefined
 let warned = false
 
@@ -24,12 +25,16 @@ function sharedStore() {
   return redis
 }
 
-function consumeLocal(key: string, limit: number, windowMs: number, now: number): RateResult {
+function consumeLocal(name: string, key: string, limit: number, windowMs: number, now: number): RateResult {
+  // Each rule has its own map, so a flood against one rule cannot reset another.
+  let buckets = rules.get(name)
+  if (!buckets) rules.set(name, buckets = new Map())
   let bucket = buckets.get(key)
   if (!bucket || bucket.resetAt <= now) {
     if (buckets.size >= maxBuckets) {
-      for (const [name, value] of buckets) if (value.resetAt <= now) buckets.delete(name)
-      if (buckets.size >= maxBuckets) buckets.delete(buckets.keys().next().value!)
+      for (const [other, value] of buckets) if (value.resetAt <= now) buckets.delete(other)
+      // A live counter is never dropped, because that would hand its caller a fresh limit.
+      if (buckets.size >= maxBuckets) return { allowed: false, retryAfter: 60 }
     }
     bucket = { count: 0, resetAt: now + windowMs }
     buckets.set(key, bucket)
@@ -54,19 +59,33 @@ export async function consume({ name, limit, windowMs }: RateLimit, subject: str
       // A Redis outage keeps the per-instance limit in force.
     }
   }
-  return consumeLocal(key, limit, windowMs, Date.now())
+  return consumeLocal(name, key, limit, windowMs, Date.now())
+}
+
+/** One IPv6 customer controls a whole /64, so those addresses count as one caller. */
+function subject(address: string) {
+  if (!isIPv6(address)) return address
+  const mapped = address.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)
+  if (mapped) return mapped[1]
+  const [head, tail] = address.toLowerCase().split('%')[0].split('::')
+  const start = head ? head.split(':') : []
+  const end = tail ? tail.split(':') : []
+  const groups = tail === undefined ? start : [...start, ...Array(Math.max(0, 8 - start.length - end.length)).fill('0'), ...end]
+  return groups.slice(0, 4).map(group => parseInt(group, 16).toString(16)).join(':') + '::/64'
 }
 
 /**
- * Callers can forge forwarding headers, so only the hop written by our own proxy counts.
- * Vercel overwrites its header. Elsewhere the nearest proxy appends the address it saw last.
+ * Callers can forge forwarding headers. Vercel overwrites its own header. Elsewhere, set TRUSTED_PROXY_HOPS to the
+ * number of proxies in front of the app. Without it no address is trusted and all callers share one limit.
  */
 export function clientAddress(request: Request) {
-  if (process.env.VERCEL) {
-    const address = request.headers.get('x-vercel-forwarded-for')?.split(',')[0].trim()
-    if (address) return address
+  let address: string | undefined
+  if (process.env.VERCEL) address = request.headers.get('x-vercel-forwarded-for')?.split(',')[0].trim()
+  else {
+    const hops = Number(process.env.TRUSTED_PROXY_HOPS)
+    if (Number.isInteger(hops) && hops > 0) address = request.headers.get('x-forwarded-for')?.split(',').at(-hops)?.trim()
   }
-  return request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim() || 'unknown'
+  return address && isIP(address) ? subject(address) : 'unknown'
 }
 
 export function tooMany(retryAfter: number, error = 'Too many requests. Try again shortly.') {
@@ -95,14 +114,18 @@ function setting(name: string, fallback: number) {
 
 /** Caps spending on the platform's own AI keys, per caller and in total. */
 export async function consumeAiQuota(request: Request): Promise<Response | undefined> {
+  if (process.env.NODE_ENV === 'production' && !process.env.REDIS_URL) {
+    // Without shared counters every server instance would allow the full budget again.
+    return Response.json({ error: 'Built-in AI is not configured. Add your own provider key or describe exact rules.' }, { status: 503 })
+  }
   const caller = clientAddress(request)
   const day = 24 * 60 * minute
-  const rules: [RateLimit, string][] = [
+  const quotas: [RateLimit, string][] = [
     [{ name: 'ai-minute', limit: setting('AI_REQUESTS_PER_MINUTE', 10), windowMs: minute }, caller],
     [{ name: 'ai-day', limit: setting('AI_REQUESTS_PER_DAY', 100), windowMs: day }, caller],
     [{ name: 'ai-total', limit: setting('AI_REQUESTS_PER_DAY_TOTAL', 2_000), windowMs: day }, 'all'],
   ]
-  for (const [rule, subject] of rules) {
+  for (const [rule, subject] of quotas) {
     const { allowed, retryAfter } = await consume(rule, subject)
     if (!allowed) return tooMany(retryAfter, 'The AI request limit was reached. Try again later or add your own provider key.')
   }

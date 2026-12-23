@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { normalizeMarketSymbol } from '@/lib/prices/marketQuote'
+import { readJson } from '@/lib/server/body'
 import { limited, limits } from '@/lib/server/rateLimit'
 
 const paperOrder = z.object({
@@ -21,7 +22,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Unauthorized. Invalid or missing API key.' }, { status: 401 })
   }
 
-  const data = await request.json().catch(() => null)
+  const data = await readJson(request)
   if (!data) return NextResponse.json({ error: 'Invalid JSON payload.' }, { status: 400 })
   if (data.mode !== 'paper') {
     return NextResponse.json({ error: 'Exchange order routing is unavailable. This endpoint supports paper request validation.' }, { status: 501 })

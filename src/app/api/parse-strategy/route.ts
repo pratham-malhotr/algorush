@@ -10,6 +10,7 @@ import { addStrategyDetail, collapseWhitespace, compilePlainEnglish, isStrategyE
 import { auditCompiledStrategy, checkObservedEntrySignals, designRequirementError, preservesStrategyConstraints } from '@/lib/parser/strategyAudit'
 import type { ParserMode } from '@/lib/parser/strategyInstructions'
 import { isSameOriginRequest } from '@/lib/exchanges/sameOrigin'
+import { readJson } from '@/lib/server/body'
 import { consumeAiQuota, limited, limits } from '@/lib/server/rateLimit'
 import { paperStrategyError } from '@/lib/paper/strategy'
 import { StrategyDSLSchema, type StrategyDSL } from '@/lib/types/strategy'
@@ -78,7 +79,7 @@ export async function POST(req: Request) {
   const start = Date.now()
   const denied = await limited(req, limits.parse)
   if (denied) return denied
-  const body = await req.json().catch(() => null)
+  const body = await readJson(req)
   const text = collapseWhitespace(string(body?.text))
   if (!text || text.length > 6_000) {
     return NextResponse.json({ error: 'Enter a strategy or question of up to 6,000 characters.' }, { status: 400 })
