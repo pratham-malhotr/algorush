@@ -73,8 +73,8 @@ test('connect, list, refresh and disconnect keep credentials out of browser-read
   const { account } = JSON.parse(createdBody)
   assert.equal(account.balanceUsdt, 182.25)
   assert.deepEqual(account.permissions, { canRead: true, canTrade: false, canFutures: false, canWithdraw: false })
-  assert.equal((await GET(request('GET', { cookie })).json()).accounts.length, 1)
-  assert.equal((await GET(request('GET')).json()).accounts.length, 0)
+  assert.equal((await (await GET(request('GET', { cookie }))).json()).accounts.length, 1)
+  assert.equal((await (await GET(request('GET'))).json()).accounts.length, 0)
   assert.equal((await PATCH(request('PATCH', { id: account.id, cookie, origin: 'https://example.com' }))).status, 403)
 
   authorized = false

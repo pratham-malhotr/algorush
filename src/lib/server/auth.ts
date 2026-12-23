@@ -41,6 +41,12 @@ export function getAuth() {
   return current.auth
 }
 
+/** The signed-in user's ID, or null for a guest. Throws when the session cannot be checked. */
+export async function currentUserId(request: Request) {
+  if (!authConfigured()) return null
+  return (await getAuth().api.getSession({ headers: request.headers }))?.user.id ?? null
+}
+
 /** Returns the signed-in user, or the response that refuses the request. */
 export async function requireUser(request: Request): Promise<{ user: { id: string; email: string; name: string } } | { denied: Response }> {
   const headers = { 'Cache-Control': 'no-store' }

@@ -79,6 +79,8 @@ interface ExchangeState {
   setIsConnectModalOpen: (open: boolean, exchangeId?: ExchangeId) => void
   setActiveAccount: (id: string | null) => void
   loadAccounts: () => Promise<void>
+  /** Drops what this page shows and asks the server what the current user has. */
+  resetAccounts: () => void
   connectExchange: (exchangeId: ExchangeId, name: string, credentials: ExchangeCredentials, keepModalOpen?: boolean) => Promise<boolean>
   disconnectExchange: (id: string) => Promise<void>
   getActiveAccount: () => ConnectedAccount | null
@@ -122,6 +124,12 @@ export const useExchangeStore = create<ExchangeState>()(
         } catch {
           // Transient failures do not create or replace known connections.
         }
+      },
+
+      resetAccounts: () => {
+        revision++ // Ignores an answer still on its way for the previous user.
+        set({ accounts: [] })
+        void get().loadAccounts()
       },
 
       connectExchange: async (exchangeId, name, credentials, keepModalOpen) => {

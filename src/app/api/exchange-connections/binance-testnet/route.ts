@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { BinanceTestnetError, validateBinanceSpotTestOrder } from '@/lib/exchanges/binanceSpot'
 import { isSameOriginExchangeRequest } from '@/lib/exchanges/sameOrigin'
 import { exchangeCookiePrefix, openConnection } from '@/lib/exchanges/session'
+import { currentUserId } from '@/lib/server/auth'
 import { readJson } from '@/lib/server/body'
 import { limited, limits } from '@/lib/server/rateLimit'
 
@@ -21,7 +22,13 @@ export async function POST(request: NextRequest) {
 
   const name = exchangeCookiePrefix + parsed.data.id
   const cookie = request.cookies.get(name)
-  const session = cookie && openConnection(name, cookie.value)
+  let owner: string | null
+  try {
+    owner = await currentUserId(request)
+  } catch {
+    return response({ error: 'Your session could not be checked. Try again shortly.' }, 503)
+  }
+  const session = cookie && openConnection(name, cookie.value, owner)
   if (!session) return response({ error: 'The account session expired. Connect it again.' }, 404)
   if (session.account.exchangeId !== 'binance' || !session.account.isTestnet || !session.credentials.isTestnet) {
     return response({ error: 'Choose a Binance Spot Testnet account.' }, 422)

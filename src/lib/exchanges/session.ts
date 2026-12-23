@@ -5,6 +5,8 @@ export const exchangeCookiePrefix = 'algotext-connection-'
 export const exchangeSessionTime = 12 * 60 * 60 * 1000
 
 interface ExchangeSession {
+  /** The user who connected the account, or null for a guest. */
+  owner: string | null
   account: VerifiedExchangeAccount
   credentials: ExchangeCredentials
   expiresAt: number
@@ -31,14 +33,15 @@ export function sealConnection(name: string, session: ExchangeSession) {
   return Buffer.concat([nonce, cipher.getAuthTag(), data]).toString('base64url')
 }
 
-export function openConnection(name: string, packed: string): ExchangeSession | undefined {
+/** Opens a connection only for the person who made it. */
+export function openConnection(name: string, packed: string, owner: string | null): ExchangeSession | undefined {
   try {
     const buffer = Buffer.from(packed, 'base64url')
     const decipher = createDecipheriv('aes-256-gcm', encryptionKey(), buffer.subarray(0, 12))
     decipher.setAAD(Buffer.from(name))
     decipher.setAuthTag(buffer.subarray(12, 28))
     const session = JSON.parse(Buffer.concat([decipher.update(buffer.subarray(28)), decipher.final()]).toString('utf8')) as ExchangeSession
-    if (session.expiresAt > Date.now() && name === exchangeCookiePrefix + session.account.id) return session
+    if (session.owner === owner && session.expiresAt > Date.now() && name === exchangeCookiePrefix + session.account.id) return session
   } catch {
     // Expired, rotated, oversized or invalid cookies do not establish a connection.
   }

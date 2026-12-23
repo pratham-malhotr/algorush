@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
+import { NextRequest } from 'next/server'
 import { Client } from 'pg'
 import { GET as authGet, POST as authPost } from '../src/app/api/auth/[...all]/route'
+import { POST as testOrder } from '../src/app/api/exchange-connections/binance-testnet/route'
+import { GET as connections, PATCH as refreshConnection, POST as connect } from '../src/app/api/exchange-connections/route'
 import { GET as killSwitchState, POST as killSwitch } from '../src/app/api/kill-switch/route'
 import { GET as me } from '../src/app/api/me/route'
 import { DELETE as remove, GET as read, PUT as update } from '../src/app/api/strategies/[id]/route'
@@ -122,6 +125,34 @@ test('signing out ends the session at once', { skip }, async () => {
   assert.equal((await authPost(call('/api/auth/sign-out', 'POST', {}, { cookie: frank.cookie }))).status, 200)
   assert.equal((await me(call('/api/me', 'GET', undefined, { cookie: frank.cookie }))).status, 401)
   assert.equal((await authGet(call('/api/auth/ok'))).status, 200)
+})
+
+test('an exchange connection works only for the user who made it', { skip }, async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ balances: [{ asset: 'USDT', free: '10' }] }))
+  const heidi = await signUp('heidi@example.com')
+  const ivan = await signUp('ivan@example.com')
+  const send = (method: string, cookie: string, path = '', body?: unknown) =>
+    new NextRequest(call('/api/exchange-connections' + path, method, body, { cookie }))
+  const created = await connect(send('POST', heidi.cookie, '', {
+    exchangeId: 'binance', name: 'Main', credentials: { apiKey: 'sample', apiSecret: 'sample', isTestnet: true },
+  }))
+  assert.equal(created.status, 201)
+  const { id } = (await created.json()).account
+  const connection = created.headers.getSetCookie()[0].split(';')[0]
+  const listed = async (cookie: string) => {
+    const response = await connections(send('GET', cookie))
+    return [(await response.json()).accounts.length, /Max-Age=0/i.test(response.headers.get('set-cookie') ?? '')]
+  }
+
+  assert.deepEqual(await listed(`${heidi.cookie}; ${connection}`), [1, false])
+  // Someone else on the same browser, signed in or not, gets nothing, and the leftover cookie is deleted.
+  for (const cookie of [`${ivan.cookie}; ${connection}`, connection]) {
+    assert.deepEqual(await listed(cookie), [0, true])
+    assert.equal((await refreshConnection(send('PATCH', cookie, '?id=' + id))).status, 404)
+    assert.equal((await testOrder(send('POST', cookie, '/binance-testnet', { id, symbol: 'BTC/USDT' }))).status, 404)
+  }
+  assert.equal((await authPost(call('/api/auth/sign-out', 'POST', {}, { cookie: heidi.cookie }))).status, 200)
+  assert.deepEqual(await listed(`${heidi.cookie}; ${connection}`), [0, true])
 })
 
 test('the kill switch starts engaged, persists, and is audited', { skip }, async () => {

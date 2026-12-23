@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
+import { claimBrowserData } from '@/lib/account/browserData'
 import { loadFromAccount } from '@/lib/account/savedStrategies'
 import { useAuthStore } from '@/store/useAuthStore'
 import { switchPaperAccount, usePaperTradingStore } from '@/store/usePaperTradingStore'
@@ -25,6 +26,7 @@ export function SessionSync() {
 
   useEffect(() => {
     if (!ready) return
+    claimBrowserData(userId)
     switchPaperAccount(userId)
     if (!userId) return
     let current = true

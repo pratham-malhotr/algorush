@@ -5,6 +5,7 @@ import { isConnectableExchange, type VerifiedExchangeAccount } from '@/lib/excha
 import { isSameOriginExchangeRequest } from '@/lib/exchanges/sameOrigin'
 import { exchangeCookiePrefix, exchangeSessionsConfigured, exchangeSessionTime, openConnection, sealConnection } from '@/lib/exchanges/session'
 import { exchangeVerificationFailure, verifyExchangeAccount } from '@/lib/exchanges/verifyAccount'
+import { currentUserId } from '@/lib/server/auth'
 import { readJson } from '@/lib/server/body'
 import { limited, limits } from '@/lib/server/rateLimit'
 
@@ -29,16 +30,40 @@ function response(body: object, status = 200) {
   return NextResponse.json(body, { headers, status })
 }
 
-function connections(request: NextRequest) {
-  return request.cookies.getAll().flatMap(({ name, value }) => {
-    if (!name.startsWith(exchangeCookiePrefix)) return []
-    const session = openConnection(name, value)
-    return session ? [session.account] : []
-  })
+const connectionCookies = (request: NextRequest) => request.cookies.getAll().filter(({ name }) => name.startsWith(exchangeCookiePrefix))
+
+/** Splits the browser's connections into this person's accounts and leftovers from someone else or an expired session. */
+function connections(request: NextRequest, owner: string | null) {
+  const accounts: VerifiedExchangeAccount[] = []
+  const stale: string[] = []
+  for (const { name, value } of connectionCookies(request)) {
+    const session = openConnection(name, value, owner)
+    if (session) accounts.push(session.account)
+    else stale.push(name)
+  }
+  return { accounts, stale }
 }
 
-export function GET(request: NextRequest) {
-  return response({ accounts: connections(request) })
+function removeCookies(result: NextResponse, names: string[]) {
+  for (const name of names) result.cookies.set(name, '', { ...cookie, maxAge: 0 })
+  return result
+}
+
+/** Finds who is asking. If that cannot be checked, the request is refused instead of being treated as a guest's. */
+async function identify(request: NextRequest): Promise<{ owner: string | null } | { denied: NextResponse }> {
+  try {
+    return { owner: await currentUserId(request) }
+  } catch {
+    return { denied: response({ error: 'Your session could not be checked. Try again shortly.' }, 503) }
+  }
+}
+
+export async function GET(request: NextRequest) {
+  if (!connectionCookies(request).length) return response({ accounts: [] })
+  const identity = await identify(request)
+  if ('denied' in identity) return identity.denied
+  const { accounts, stale } = connections(request, identity.owner)
+  return removeCookies(response({ accounts }), stale)
 }
 
 export async function POST(request: NextRequest) {
@@ -48,7 +73,11 @@ export async function POST(request: NextRequest) {
   if (!exchangeSessionsConfigured()) return response({ error: 'Exchange session storage is unavailable on this deployment.' }, 503)
   const parsed = newConnection.safeParse(await readJson(request))
   if (!parsed.success) return response({ error: 'Enter valid credentials for a supported exchange.' }, 400)
-  if (connections(request).length >= 6) return response({ error: 'Disconnect an existing account before adding another.' }, 409)
+  const identity = await identify(request)
+  if ('denied' in identity) return identity.denied
+  const { owner } = identity
+  const { accounts, stale } = connections(request, owner)
+  if (accounts.length >= 6) return response({ error: 'Disconnect an existing account before adding another.' }, 409)
 
   const { exchangeId, name, credentials } = parsed.data
   if (!isConnectableExchange(exchangeId)) return response({ error: 'Unsupported exchange.' }, 400)
@@ -60,10 +89,10 @@ export async function POST(request: NextRequest) {
       ...verified, connectedAt: now, verifiedAt: now,
       permissions: { canRead: true, canTrade: false, canFutures: false, canWithdraw: false },
     }
-    const result = response({ account }, 201)
+    const result = removeCookies(response({ account }, 201), stale)
     const nameOnWire = exchangeCookiePrefix + account.id
     result.cookies.set(nameOnWire, sealConnection(nameOnWire, {
-      credentials, account, expiresAt: Date.now() + exchangeSessionTime,
+      owner, credentials, account, expiresAt: Date.now() + exchangeSessionTime,
     }), cookie)
     return result
   } catch (error) {
@@ -83,7 +112,9 @@ export async function PATCH(request: NextRequest) {
   if (!isSameOriginExchangeRequest(request)) return response({ error: 'Open the connection form from AlgoText.' }, 403)
   const name = accountId(request)
   const existing = name ? request.cookies.get(name) : undefined
-  const session = existing && openConnection(existing.name, existing.value)
+  const identity = await identify(request)
+  if ('denied' in identity) return identity.denied
+  const session = existing && openConnection(existing.name, existing.value, identity.owner)
   if (!session || !name) return response({ error: 'The account session expired. Connect it again.' }, 404)
 
   try {
@@ -107,7 +138,5 @@ export function DELETE(request: NextRequest) {
   if (!isSameOriginExchangeRequest(request)) return response({ error: 'Open the connection form from AlgoText.' }, 403)
   const name = accountId(request)
   if (!name) return response({ error: 'Invalid connection ID.' }, 400)
-  const result = response({ success: true })
-  result.cookies.set(name, '', { ...cookie, maxAge: 0 })
-  return result
+  return removeCookies(response({ success: true }), [name])
 }
