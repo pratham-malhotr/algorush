@@ -1,4 +1,5 @@
 import type { StrategyDSL } from '@/lib/types/strategy'
+import type { PoolClient } from 'pg'
 import { asUser, audit, transaction } from './db'
 
 export const maxStrategies = 200
@@ -14,7 +15,10 @@ export const getStrategy = (userId: string, id: string) => asUser(userId, async 
   (await db.query<SavedStrategy>(`SELECT ${columns} FROM strategy WHERE id = $1`, [id])).rows[0])
 
 /** Returns undefined when the account is full. */
-export const createStrategy = (userId: string, definition: StrategyDSL) => asUser(userId, async db => {
+export const createStrategy = (userId: string, definition: StrategyDSL) => asUser(userId, db => insertStrategy(db, userId, definition))
+
+/** Must run inside asUser. */
+export async function insertStrategy(db: PoolClient, userId: string, definition: StrategyDSL) {
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1))', [userId]) // Parallel requests cannot pass the cap together.
   const { rows: [{ count }] } = await db.query<{ count: number }>('SELECT count(*)::int AS count FROM strategy')
   if (count >= maxStrategies) return
@@ -22,7 +26,7 @@ export const createStrategy = (userId: string, definition: StrategyDSL) => asUse
     `INSERT INTO strategy (user_id, name, definition) VALUES ($1, $2, $3) RETURNING ${columns}`, [userId, definition.name, definition])
   await audit(db, userId, 'strategy.created', saved.id)
   return saved
-})
+}
 
 /** Returns undefined when the strategy is missing or another tab saved a newer version. */
 export const updateStrategy = (userId: string, id: string, version: number, definition: StrategyDSL) => asUser(userId, async db => {

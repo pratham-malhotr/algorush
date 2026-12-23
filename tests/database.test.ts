@@ -7,9 +7,13 @@ import { POST as testOrder } from '../src/app/api/exchange-connections/binance-t
 import { GET as connections, PATCH as refreshConnection, POST as connect } from '../src/app/api/exchange-connections/route'
 import { GET as killSwitchState, POST as killSwitch } from '../src/app/api/kill-switch/route'
 import { GET as me } from '../src/app/api/me/route'
+import { GET as paperTick } from '../src/app/api/paper/tick/route'
+import { GET as paper, POST as paperCommand } from '../src/app/api/paper/route'
 import { DELETE as remove, GET as read, PUT as update } from '../src/app/api/strategies/[id]/route'
 import { GET as list, POST as create } from '../src/app/api/strategies/route'
 import { exchangeCookiePrefix, sealConnection } from '../src/lib/exchanges/session'
+import { intervalMs, latestCloseTime } from '../src/lib/paper/market'
+import { advanceAllPaperAccounts, advancePaperAccount, deployPaperStrategy, haltPaperTrading, maxRunning, tradePaper } from '../src/lib/server/paper'
 import { compilePlainEnglish } from '../src/lib/parser/plainEnglish'
 import { asUser, closePool, getPool } from '../src/lib/server/db'
 import { consume, limits } from '../src/lib/server/rateLimit'
@@ -35,7 +39,7 @@ before(async () => {
   url.pathname = '/' + name
   Object.assign(process.env, { DATABASE_URL: url.href, BETTER_AUTH_SECRET: 's'.repeat(40), BETTER_AUTH_URL: 'http://localhost', ADMIN_API_KEY: adminKey })
   delete process.env.REDIS_URL
-  assert.deepEqual(await migrate(url.href), ['001_auth.sql', '002_app.sql'])
+  assert.deepEqual(await migrate(url.href), ['001_auth.sql', '002_app.sql', '003_paper.sql'])
   assert.deepEqual(await migrate(url.href), [])
 })
 
@@ -165,6 +169,58 @@ test('an exchange connection works only for the user who made it', { skip }, asy
   const adopted = await connections(send('GET', `${ivan.cookie}; ${guestCookie}`))
   assert.equal((await adopted.json()).accounts.length, 1)
   assert.deepEqual(await listed(adopted.headers.getSetCookie()[0].split(';')[0]), [0, true])
+})
+
+test('paper strategies trade on the server with no browser open', { skip }, async t => {
+  // Users are added directly, so that these checks do not use up the sign-in limit.
+  const addUser = async (id: string) => {
+    await getPool().query(`INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $1, $1 || '@example.com', false, now(), now())`, [id])
+    return id
+  }
+  const [judy, mallory] = [await addUser('judy'), await addUser('mallory')]
+  const minute = intervalMs['1m']
+  let now = latestCloseTime('1m', Date.now()) + 10_000
+  t.mock.method(Date, 'now', () => now)
+  let print = { id: 1, price: 100 }
+  t.mock.method(globalThis, 'fetch', async (input: URL) => {
+    if (input.pathname.endsWith('/trades')) return Response.json([{ id: print.id, price: String(print.price), time: now }])
+    const end = Number(input.searchParams.get('endTime')) + 1
+    return Response.json([2, 1].map(back => [end - back * minute, '100', '100', '100', '100', '5', end - (back - 1) * minute - 1]))
+  })
+  const market = (id: number, price: number) => { now += 3_000; print = { id, price } } // Past the 2 second price cache.
+  const compiled = compilePlainEnglish('Buy BTC on 1m when price is above 90. Use $250 and a 2% stop loss.')
+  assert.ok('strategy' in compiled)
+
+  await tradePaper(mallory, 'BUY', 'BTC/USDT', 1, 1) // Asks for a price far below the market.
+  assert.equal((await advancePaperAccount(mallory)).account.positions[0].avgPrice, 100)
+  await assert.rejects(tradePaper(mallory, 'BUY', 'NOT-A-PAIR', 1, 1), /No fresh price/)
+
+  assert.equal((await deployPaperStrategy(judy, compiled.strategy)).account.activeStrategies[0].status, 'RUNNING')
+  market(2, 101)
+  // Several workers at once must not fill the same trade twice.
+  assert.deepEqual(await Promise.all([advanceAllPaperAccounts(), advanceAllPaperAccounts(), advanceAllPaperAccounts()]), [2, 2, 2])
+  const opened = (await advancePaperAccount(judy)).account
+  assert.deepEqual([opened.positions.length, opened.trades.length, opened.balance], [1, 1, 99_750])
+
+  market(3, 95)
+  await advanceAllPaperAccounts()
+  const stopped = (await advancePaperAccount(judy)).account
+  assert.deepEqual([stopped.positions.length, stopped.trades.length], [0, 2], 'the stop loss closed the position')
+  assert.ok(stopped.balance < 100_000)
+
+  const { account: halted } = await haltPaperTrading(judy)
+  assert.equal(halted.activeStrategies[0].status, 'STOPPED')
+  assert.equal(await advanceAllPaperAccounts(), 1, 'only the other account still has a position')
+  for (let i = 0; i < maxRunning; i++) await deployPaperStrategy(judy, compiled.strategy)
+  await assert.rejects(deployPaperStrategy(judy, compiled.strategy), /at once/)
+  assert.equal((await asUser(judy, db => db.query('SELECT * FROM strategy'))).rowCount, 1, 'the same strategy is saved once')
+
+  assert.equal((await asUser(judy, db => db.query('SELECT user_id FROM paper_account'))).rowCount, 1)
+  assert.equal((await asUser(judy, db => db.query(`UPDATE paper_account SET version = 0 WHERE user_id = 'mallory'`))).rowCount, 0)
+  assert.equal((await paper(call('/api/paper'))).status, 401)
+  assert.equal((await paperCommand(call('/api/paper', 'POST', { action: 'halt' }))).status, 401)
+  assert.equal((await paperCommand(call('/api/paper', 'POST', { action: 'halt' }, { origin: 'http://evil.example' }))).status, 403)
+  assert.equal((await paperTick(call('/api/paper/tick'))).status, 503)
 })
 
 test('the kill switch starts engaged, persists, and is audited', { skip }, async () => {

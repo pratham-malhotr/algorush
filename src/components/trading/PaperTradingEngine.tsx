@@ -3,7 +3,8 @@
 import { useEffect } from 'react'
 import { usePaperTradingStore } from '@/store/usePaperTradingStore'
 import type { OHLCV } from '@/lib/backtester/engine'
-import { isFreshTrade, latestCloseTime, strategyTimeframes, type MarketTrade } from '@/lib/paper/market'
+import { requiredMarkets } from '@/lib/paper/account'
+import { isFreshTrade, latestCloseTime, type MarketTrade } from '@/lib/paper/market'
 import type { Timeframe } from '@/lib/types/strategy'
 
 async function readMarket<T>(params: URLSearchParams, signal: AbortSignal): Promise<T> {
@@ -21,23 +22,20 @@ export function PaperTradingEngine() {
     let timer: ReturnType<typeof setTimeout>
 
     async function tick() {
-      const { activeStrategies, positions, pendingHalt, currentPrices, lastMarketTrades } = usePaperTradingStore.getState()
+      const state = usePaperTradingStore.getState()
+      if (state.remoteUser) {
+        // The server trades for signed-in users, whether or not this page is open. This only shows the result.
+        history.clear()
+        if (!document.hidden) await state.sync().catch(() => undefined)
+        if (!controller.signal.aborted) timer = setTimeout(tick, 3_000)
+        return
+      }
+      const { currentPrices, lastMarketTrades } = state
       const now = Date.now()
       const quoted = Object.entries(currentPrices)
       const fresh = quoted.filter(([symbol]) => lastMarketTrades[symbol] && isFreshTrade(lastMarketTrades[symbol], now))
       if (fresh.length !== quoted.length) usePaperTradingStore.setState({ currentPrices: Object.fromEntries(fresh) })
-      const markets = new Map<string, Set<Timeframe>>()
-      for (const active of activeStrategies) {
-        if (active.status !== 'RUNNING' || pendingHalt) continue
-        const symbol = active.strategy.instruments[0]?.symbol
-        if (!symbol) continue
-        const frames = markets.get(symbol) ?? new Set<Timeframe>()
-        strategyTimeframes(active.strategy).forEach(tf => frames.add(tf))
-        markets.set(symbol, frames)
-      }
-      for (const position of positions) {
-        if (!markets.has(position.symbol)) markets.set(position.symbol, new Set())
-      }
+      const markets = requiredMarkets(state)
       if (markets.size === 0) history.clear()
 
       await Promise.allSettled([...markets].map(async ([symbol, frames]) => {

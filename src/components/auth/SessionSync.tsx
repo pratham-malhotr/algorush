@@ -2,9 +2,8 @@
 
 import { useEffect } from 'react'
 import { claimBrowserData } from '@/lib/account/browserData'
-import { loadFromAccount } from '@/lib/account/savedStrategies'
 import { useAuthStore } from '@/store/useAuthStore'
-import { switchPaperAccount, usePaperTradingStore } from '@/store/usePaperTradingStore'
+import { switchPaperAccount } from '@/store/usePaperTradingStore'
 
 /** Keeps the page in step with the server session. Renders nothing. */
 export function SessionSync() {
@@ -28,12 +27,6 @@ export function SessionSync() {
     if (!ready) return
     claimBrowserData(userId)
     switchPaperAccount(userId)
-    if (!userId) return
-    let current = true
-    loadFromAccount()
-      .then(saved => { if (current) usePaperTradingStore.getState().restoreStrategies(saved) })
-      .catch(() => undefined)
-    return () => { current = false }
   }, [ready, userId])
 
   return null
