@@ -8,13 +8,6 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useAuthStore } from "@/store/useAuthStore"
 
-/** Only paths on this site are followed after signing in. */
-function destination() {
-  const next = new URLSearchParams(window.location.search).get('next') ?? ''
-  const url = new URL(next || '/dashboard', window.location.origin)
-  return url.origin === window.location.origin && next.startsWith('/') ? url.pathname + url.search : '/dashboard'
-}
-
 export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
   const router = useRouter()
   const { user, signIn, signUp, signOut } = useAuthStore()
@@ -42,7 +35,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
       if (creating) await signUp(value('name').trim(), value('email').trim(), value('password'))
       else await signIn(value('email').trim(), value('password'))
       if (!useAuthStore.getState().user) throw new Error('Could not load your account. Try again shortly.')
-      router.push(destination())
+      router.push('/dashboard')
     })
   }
 
