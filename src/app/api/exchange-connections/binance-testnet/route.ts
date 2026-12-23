@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { BinanceTestnetError, validateBinanceSpotTestOrder } from '@/lib/exchanges/binanceSpot'
 import { isSameOriginExchangeRequest } from '@/lib/exchanges/sameOrigin'
 import { exchangeCookiePrefix, openConnection } from '@/lib/exchanges/session'
+import { limited, limits } from '@/lib/server/rateLimit'
 
 const preflightInput = z.strictObject({ id: z.uuid(), symbol: z.string().trim().min(1).max(25) })
 
@@ -11,6 +12,8 @@ function response(body: object, status = 200) {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await limited(request, limits.credentials)
+  if (denied) return denied
   if (!isSameOriginExchangeRequest(request)) return response({ error: 'Run the check from the strategy builder.' }, 403)
   const parsed = preflightInput.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return response({ error: 'Choose a connected Binance Spot Testnet account and a pair.' }, 400)

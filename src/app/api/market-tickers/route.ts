@@ -2,11 +2,14 @@ import { NextResponse } from 'next/server'
 import { ALL_ASSETS } from '@/lib/constants/assets'
 import { normalizeMarketSymbol } from '@/lib/prices/marketQuote'
 import { getSpotQuotes } from '@/lib/prices/spotQuotes'
+import { limited, limits } from '@/lib/server/rateLimit'
 
 const catalog = [...new Set(ALL_ASSETS.map(asset => asset.symbol))]
 const headers = { 'Cache-Control': 'no-store' }
 
 export async function GET(request: Request) {
+  const denied = await limited(request, limits.market)
+  if (denied) return denied
   const raw = new URL(request.url).searchParams.get('symbol')
   if (raw !== null) {
     const symbol = normalizeMarketSymbol(raw)

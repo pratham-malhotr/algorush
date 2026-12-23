@@ -1,10 +1,13 @@
 import { NextResponse } from 'next/server'
 import { getBinanceStrategyCandles, getLatestSpotTrade, isSpotSymbol } from '@/lib/prices/binanceSpot'
 import { TimeframeSchema } from '@/lib/types/strategy'
+import { limited, limits } from '@/lib/server/rateLimit'
 
 const noStore = { 'Cache-Control': 'no-store' }
 
 export async function GET(request: Request) {
+  const denied = await limited(request, limits.market)
+  if (denied) return denied
   const params = new URL(request.url).searchParams
   const symbol = params.get('symbol') ?? ''
   const interval = params.get('interval')

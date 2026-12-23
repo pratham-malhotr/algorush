@@ -5,10 +5,13 @@ import { getSpotQuotes } from '@/lib/prices/spotQuotes'
 import { getSpotCandles } from '@/lib/prices/spotCandles'
 import { getClosedSpotCandles } from '@/lib/prices/binanceSpot'
 import { latestCloseTime } from '@/lib/paper/market'
+import { limited, limits } from '@/lib/server/rateLimit'
 
 const headers = { 'Cache-Control': 'no-store' }
 
 export async function GET(request: Request) {
+  const denied = await limited(request, limits.market)
+  if (denied) return denied
   const query = new URL(request.url).searchParams
   const symbol = normalizeMarketSymbol(query.get('symbol') ?? 'BTC/USDT')
   const interval = TimeframeSchema.safeParse(query.get('interval') ?? query.get('timeframe') ?? '15m')

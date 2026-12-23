@@ -6,9 +6,11 @@ import { designFallback } from '@/lib/parser/designDraft'
 import { generateDynamicQuantThinkingResponse, isExplicitStrategyIntent, parseStrategyWithGemini } from '@/lib/parser/gemini'
 import { parseStrategyWithGroq } from '@/lib/parser/groq'
 import { queryLocalOllama } from '@/lib/parser/ollama'
-import { addStrategyDetail, compilePlainEnglish, isStrategyEdit, type MissingStrategyField } from '@/lib/parser/plainEnglish'
+import { addStrategyDetail, collapseWhitespace, compilePlainEnglish, isStrategyEdit, type MissingStrategyField } from '@/lib/parser/plainEnglish'
 import { auditCompiledStrategy, checkObservedEntrySignals, designRequirementError, preservesStrategyConstraints } from '@/lib/parser/strategyAudit'
 import type { ParserMode } from '@/lib/parser/strategyInstructions'
+import { isSameOriginRequest } from '@/lib/exchanges/sameOrigin'
+import { consumeAiQuota, limited, limits } from '@/lib/server/rateLimit'
 import { paperStrategyError } from '@/lib/paper/strategy'
 import { StrategyDSLSchema, type StrategyDSL } from '@/lib/types/strategy'
 
@@ -74,12 +76,10 @@ function lessonForDraft(error: string): BuilderLesson {
 
 export async function POST(req: Request) {
   const start = Date.now()
-  const auth = req.headers.get('authorization')
-  if (!auth?.startsWith('Bearer ') || auth.length < 10) {
-    return NextResponse.json({ error: 'Unauthorized. Valid API Key required.' }, { status: 401 })
-  }
+  const denied = await limited(req, limits.parse)
+  if (denied) return denied
   const body = await req.json().catch(() => null)
-  const text = string(body?.text)
+  const text = collapseWhitespace(string(body?.text))
   if (!text || text.length > 6_000) {
     return NextResponse.json({ error: 'Enter a strategy or question of up to 6,000 characters.' }, { status: 400 })
   }
@@ -99,7 +99,7 @@ export async function POST(req: Request) {
   const explicitBuild = /\b(?:build|create|write|make|design|generate|propose|draft)\b[\s\S]*\b(?:strategy|bot|algorithm|setup)\b/i.test(text)
   const design = explicitBuild && !editing && !/\b(?:when|if|once|whenever|entry\s*:|exit\s*:|then)\b/i.test(text)
   const pending = body.pendingStrategy
-  const pendingDraft = string(pending?.draft)
+  const pendingDraft = collapseWhitespace(string(pending?.draft))
   const missing = pending?.missing
   const continued = !conceptualQuestion && !explicitBuild && pendingDraft.length > 0 && pendingDraft.length <= 6_000 &&
     (missing === 'market' || missing === 'side' || missing === 'entry')
@@ -124,12 +124,23 @@ export async function POST(req: Request) {
   }
 
   const key = string(body.apiKey)
-  const claudeKey = string(req.headers.get('x-claude-api-key')) || string(body.claudeApiKey) ||
-    (key.startsWith('sk-ant-') ? key : '') || process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY
-  const groqKey = string(req.headers.get('x-groq-api-key')) || string(body.groqApiKey) ||
-    (key.startsWith('gsk_') ? key : '') || process.env.GROQ_API_KEY
-  const geminiKey = string(req.headers.get('x-gemini-api-key')) ||
-    (!key.startsWith('sk-ant-') && !key.startsWith('gsk_') ? key : '') || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY
+  const ownClaudeKey = string(req.headers.get('x-claude-api-key')) || string(body.claudeApiKey) ||
+    (key.startsWith('sk-ant-') ? key : '')
+  const ownGroqKey = string(req.headers.get('x-groq-api-key')) || string(body.groqApiKey) ||
+    (key.startsWith('gsk_') ? key : '')
+  const ownGeminiKey = string(req.headers.get('x-gemini-api-key')) ||
+    (!key.startsWith('sk-ant-') && !key.startsWith('gsk_') ? key : '')
+  // The platform's keys cost money, so they serve only the app itself and only within a quota.
+  const suppliedKey = !!(ownClaudeKey || ownGroqKey || ownGeminiKey)
+  if (!suppliedKey) {
+    if (!isSameOriginRequest(req)) return NextResponse.json({ error: 'Supply your own AI provider key to use this endpoint directly.' }, { status: 401 })
+    const overQuota = await consumeAiQuota(req)
+    if (overQuota) return overQuota
+  }
+  const platform: Partial<NodeJS.ProcessEnv> = suppliedKey ? {} : process.env
+  const claudeKey = ownClaudeKey || platform.ANTHROPIC_API_KEY || platform.CLAUDE_API_KEY
+  const groqKey = ownGroqKey || platform.GROQ_API_KEY
+  const geminiKey = ownGeminiKey || platform.GEMINI_API_KEY || platform.GOOGLE_API_KEY
 
   const mode: ParserMode = building ? 'build' : 'conversation'
   const constraints = local && 'constraints' in local ? local.constraints : undefined

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { ALL_ASSETS } from '@/lib/constants/assets'
 import { normalizeMarketSymbol } from '@/lib/prices/marketQuote'
 import { jsonRows, readPublicJson } from '@/lib/prices/spotQuotes'
+import { limited, limits } from '@/lib/server/rateLimit'
 
 const normalizedName = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '')
 const catalog = new Map(ALL_ASSETS.map(asset => [asset.symbol, asset.name]))
@@ -25,6 +26,8 @@ function positive(value: unknown): number | undefined {
 }
 
 export async function GET(request: Request) {
+  const denied = await limited(request, limits.market)
+  if (denied) return denied
   const symbol = normalizeMarketSymbol(new URL(request.url).searchParams.get('symbol') ?? '')
   if (!symbol || !catalog.has(symbol)) return NextResponse.json({ error: 'Unknown market.' }, { status: 404 })
   const name = normalizedName(catalog.get(symbol)!)

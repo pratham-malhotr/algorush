@@ -38,7 +38,8 @@ export type StrategyConstraints = Partial<Pick<StrategyDSL, 'instruments' | 'tim
 type Result = Compilation | { clarification: string; missing?: MissingStrategyField; tryProvider?: boolean; constraints?: StrategyConstraints }
 
 export function addStrategyDetail(draft: string, answer: string, missing: MissingStrategyField): string | undefined {
-  const cleaned = answer.trim().replace(/[.;?!]+$/, '')
+  draft = collapseWhitespace(draft)
+  const cleaned = collapseWhitespace(answer).trim().replace(/[.;?!]+$/, '')
   const exitIndex = draft.search(exitStart)
   const entry = exitIndex < 0 ? draft : draft.slice(0, exitIndex)
   const exit = exitIndex < 0 ? '' : `. ${draft.slice(exitIndex)}`
@@ -293,8 +294,13 @@ function compileEntryFilters(text: string): { text: string; filter?: NonNullable
   return { text, filter }
 }
 
+/** Long whitespace runs make the rule patterns backtrack for seconds, so no pattern may see one. */
+export function collapseWhitespace(text: string) {
+  return text.replace(/\s+/g, run => run.includes('\n') ? '\n' : ' ')
+}
+
 export function compilePlainEnglish(prompt: string, current?: StrategyDSL): Result {
-  let text = prompt.toLowerCase().trim().replace(/^apply this tweak to [^:]+:\s*/, '')
+  let text = collapseWhitespace(prompt).toLowerCase().trim().replace(/^apply this tweak to [^:]+:\s*/, '')
     .replace(/[–—]/g, '-').replace(/\b(?:exponential moving average)\b/g, 'ema')
     .replace(/\b(?:simple moving average|moving average)\b/g, 'sma')
     .replace(/\brelative strength index\b/g, 'rsi')

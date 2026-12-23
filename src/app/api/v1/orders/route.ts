@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { normalizeMarketSymbol } from '@/lib/prices/marketQuote'
+import { limited, limits } from '@/lib/server/rateLimit'
 
 const paperOrder = z.object({
   mode: z.literal('paper'),
@@ -13,6 +14,8 @@ const paperOrder = z.object({
 })
 
 export async function POST(request: Request) {
+  const denied = await limited(request, limits.compute)
+  if (denied) return denied
   const auth = request.headers.get('authorization')
   if (!auth?.startsWith('Bearer at_live_') || auth.length < 24) {
     return NextResponse.json({ error: 'Unauthorized. Invalid or missing API key.' }, { status: 401 })

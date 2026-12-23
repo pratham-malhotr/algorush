@@ -88,9 +88,6 @@ export async function checkMempoolTransaction(txHash: string): Promise<{
     // Fallback: graceful handling if public API is unreachable
   }
 
-  // Default mock confirmation status for sandbox/instant verification
-  return {
-    confirmed: true,
-    confirmations: 1,
-  };
+  // An unknown transaction or an unreachable API is never a confirmation.
+  return { confirmed: false, confirmations: 0 };
 }

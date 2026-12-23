@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ALL_ASSETS, Asset } from '@/lib/constants/assets';
 import { formatPricePrecision } from '@/lib/arbitrage/radarEngine';
+import { limited, limits } from '@/lib/server/rateLimit'
 
 export const dynamic = 'force-dynamic';
 
@@ -99,7 +100,9 @@ let cachedPayload: any = null;
 let lastCacheTimestamp = 0;
 const CACHE_TTL_MS = 2500; // 2.5s real-time refresh
 
-export async function GET() {
+export async function GET(request: Request) {
+  const denied = await limited(request, limits.market)
+  if (denied) return denied
   const now = Date.now();
   if (cachedPayload && now - lastCacheTimestamp < CACHE_TTL_MS) {
     return NextResponse.json({ ...cachedPayload, cached: true });

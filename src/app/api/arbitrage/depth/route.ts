@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { formatPricePrecision } from '@/lib/arbitrage/radarEngine';
+import { limited, limits } from '@/lib/server/rateLimit'
 
 export const dynamic = 'force-dynamic';
 
@@ -143,6 +144,8 @@ async function fetchVenueDepth(exchange: string, baseSym: string): Promise<Venue
 }
 
 export async function GET(request: NextRequest) {
+  const denied = await limited(request, limits.market)
+  if (denied) return denied
   const { searchParams } = new URL(request.url);
   const rawSymbol = searchParams.get('symbol') || 'BTC';
   const buyExchange = searchParams.get('buyExchange') || 'Binance';

@@ -44,9 +44,9 @@ export function runGeneticOptimization(
   const data = generateMockData(90, 64000, timeframe);
   const baseline = runLocalBacktest(strategy, data);
 
-  const baselineSharpe = parseFloat(baseline.metrics.sharpeRatio) || 1.2;
-  const baselineReturn = baseline.metrics.totalReturnRaw || 18.5;
-  const baselineDrawdown = baseline.metrics.maxDrawdownRaw || 7.2;
+  const baselineSharpe = parseFloat(baseline.metrics.sharpeRatio) || 0;
+  const baselineReturn = baseline.metrics.totalReturnRaw;
+  const baselineDrawdown = baseline.metrics.maxDrawdownRaw;
 
   const candidatePool: CandidateChromosome[] = [];
 
@@ -81,7 +81,7 @@ export function runGeneticOptimization(
             id: 'gen-entry-2',
             left: { type: 'RSI' as const, parameters: { period: rsiPeriod } },
             comparator: 'LESS_THAN' as const,
-            right: 42
+            right: 70 // Matches the rule the builder applies.
           }
         ],
         exitConditions: strategy?.exitConditions || [],
@@ -94,7 +94,7 @@ export function runGeneticOptimization(
 
       const simRes = runLocalBacktest(mutatedStrategy, data, 10000, 10, 0.05, 0.03);
 
-      const sharpe = parseFloat(simRes.metrics.sharpeRatio) || 1.0;
+      const sharpe = parseFloat(simRes.metrics.sharpeRatio) || 0;
       const ret = simRes.metrics.totalReturnRaw;
       const drawdown = simRes.metrics.maxDrawdownRaw;
       const winRate = simRes.metrics.winRateRaw;
@@ -103,6 +103,9 @@ export function runGeneticOptimization(
       let fitnessScore = sharpe * 2.0 + (ret / 10) - (drawdown * 0.5);
       if (targetMetric === 'WIN_RATE') fitnessScore = winRate * 2.0 - drawdown;
       if (targetMetric === 'MIN_DRAWDOWN') fitnessScore = (100 - drawdown) * 2.0 + (ret / 10);
+
+      // A candidate that never trades has no evidence behind it.
+      if (simRes.trades.length === 0) fitnessScore = -1_000_000;
 
       candidatePool.push({
         id: `chrom-${g}-${i + 1}`,

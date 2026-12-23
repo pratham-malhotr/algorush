@@ -5,6 +5,7 @@ import { isConnectableExchange, type VerifiedExchangeAccount } from '@/lib/excha
 import { isSameOriginExchangeRequest } from '@/lib/exchanges/sameOrigin'
 import { exchangeCookiePrefix, exchangeSessionsConfigured, exchangeSessionTime, openConnection, sealConnection } from '@/lib/exchanges/session'
 import { exchangeVerificationFailure, verifyExchangeAccount } from '@/lib/exchanges/verifyAccount'
+import { limited, limits } from '@/lib/server/rateLimit'
 
 const routePath = '/api/exchange-connections'
 const headers = { 'Cache-Control': 'no-store' }
@@ -40,6 +41,8 @@ export function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await limited(request, limits.credentials)
+  if (denied) return denied
   if (!isSameOriginExchangeRequest(request)) return response({ error: 'Open the connection form from AlgoText.' }, 403)
   if (!exchangeSessionsConfigured()) return response({ error: 'Exchange session storage is unavailable on this deployment.' }, 503)
   const parsed = newConnection.safeParse(await request.json().catch(() => null))
@@ -74,6 +77,8 @@ function accountId(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const denied = await limited(request, limits.credentials)
+  if (denied) return denied
   if (!isSameOriginExchangeRequest(request)) return response({ error: 'Open the connection form from AlgoText.' }, 403)
   const name = accountId(request)
   const existing = name ? request.cookies.get(name) : undefined
