@@ -1,5 +1,5 @@
 import type { OHLCV } from '@/lib/backtester/engine'
-import type { StrategyDSL, Timeframe } from '@/lib/types/strategy'
+import type { Condition, StrategyDSL, Timeframe } from '@/lib/types/strategy'
 
 export const intervalMs: Record<Timeframe, number> = {
   '1m': 60_000, '3m': 180_000, '5m': 300_000, '15m': 900_000, '30m': 1_800_000,
@@ -26,9 +26,14 @@ export function latestCloseTime(timeframe: Timeframe, timestamp: number): number
   return Math.floor((timestamp - anchor) / intervalMs[timeframe]) * intervalMs[timeframe] + anchor
 }
 
+/** Every entry and exit rule, for both directions. */
+export function strategyConditions({ entryConditions, exitConditions = [], oppositeSide }: StrategyDSL): Condition[] {
+  return [...entryConditions, ...exitConditions, ...(oppositeSide?.entryConditions ?? []), ...(oppositeSide?.exitConditions ?? [])]
+}
+
 export function strategyTimeframes(strategy: StrategyDSL): Timeframe[] {
   const timeframes = new Set<Timeframe>([strategy.timeframe ?? '15m'])
-  for (const condition of [...strategy.entryConditions, ...(strategy.exitConditions ?? [])]) {
+  for (const condition of strategyConditions(strategy)) {
     if (condition.left.timeframe) timeframes.add(condition.left.timeframe)
     if (typeof condition.right === 'object' && condition.right.timeframe) timeframes.add(condition.right.timeframe)
   }

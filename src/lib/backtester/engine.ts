@@ -1,6 +1,9 @@
 import type { StrategyDSL, Condition, Indicator, RiskParameters, Timeframe } from '../types/strategy';
-import { intervalMs, latestCloseTime } from '../paper/market';
-import { advanceProtection, adverseExit, calculatePositionSize, markAccountRisk, priceAtGain, profitTargets, riskAllowsEntry, simulationRiskError, type PositionProtection } from './execution';
+import { intervalMs, latestCloseTime, strategyConditions } from '../paper/market';
+import { advanceProtection, adverseExit, calculatePositionSize, markAccountRisk, priceAtGain, profitTargets, resolveRisk, riskAllowsEntry, simulationRiskError, usesAtrRisk, type PositionProtection } from './execution';
+import { calculateATR, indicatorSettings, indicatorWarmup, seriesFor } from './indicators';
+
+export { calculateBollingerBands, calculateCCI, calculateEMA, calculateHMA, calculateMACD, calculateRSI, calculateSMA, calculateStochastic, calculateWilliamsR, calculateWMA } from './indicators';
 
 export interface OHLCV {
   date: string;
@@ -77,7 +80,6 @@ export interface BacktestResult {
 }
 
 /**
-/**
  * High-precision seeded pseudo-random number generator (SplitMix32 derivative).
  * Ensures 100% deterministic, non-random, reproducible historical market simulation.
  */
@@ -94,9 +96,7 @@ function createSeededPRNG(seedStr: string): () => number {
   };
 }
 
-/**
- * Returns realistic current institutional spot baseline price and volatility for crypto assets.
- */
+/** Rough price levels for generated test candles. They are not market prices and must never be shown as such. */
 export function getRealisticAssetPrice(symbol?: string): { price: number; volatility: number } {
   if (!symbol) return { price: 83850, volatility: 0.020 };
   const s = symbol.toUpperCase().replace(/\s+/g, '');
@@ -187,350 +187,6 @@ export function generateMockData(
   return data;
 }
 
-/**
- * Fetches real live historical Binance OHLCV candles with automatic fallback
- * to high-fidelity deterministic market replay data.
- */
-export async function getMarketBacktestData(
-  symbol: string = 'BTC/USDT',
-  timeframe: string = '15m',
-  days: number = 90
-): Promise<OHLCV[]> {
-  if (typeof window !== 'undefined') {
-    try {
-      const barsPerDay = timeframe === '1m' ? 1440 : timeframe === '5m' ? 288 : timeframe === '15m' ? 96 : timeframe === '1h' ? 24 : timeframe === '4h' ? 6 : 1;
-      const barsNeeded = Math.min(1000, Math.max(100, Math.floor(days * barsPerDay)));
-      const res = await fetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}&limit=${barsNeeded}`, {
-        signal: AbortSignal.timeout(3000)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.candles && json.candles.length >= 50) {
-          return json.candles;
-        }
-      }
-    } catch {
-      // Graceful fallback to deterministic market data
-    }
-  }
-  const { price, volatility } = getRealisticAssetPrice(symbol);
-  return generateMockData(days, price, timeframe, volatility, `${symbol}_${timeframe}_${days}`);
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// TECHNICAL INDICATOR CALCULATORS (ROBUST WITH ZERO NaN OUT OF BOUNDS)
-// ═══════════════════════════════════════════════════════════════════════════
-
-export function calculateSMA(series: number[], period: number): number[] {
-  const sma: number[] = new Array(series.length).fill(series[0]);
-  const p = Math.max(1, Math.min(period, series.length));
-  
-  let runningSum = 0;
-  for (let i = 0; i < series.length; i++) {
-    runningSum += series[i];
-    if (i >= p) runningSum -= series[i - p];
-    const count = Math.min(i + 1, p);
-    sma[i] = runningSum / count;
-  }
-  return sma;
-}
-
-export function calculateEMA(series: number[], period: number): number[] {
-  const ema: number[] = new Array(series.length).fill(series[0]);
-  if (series.length === 0) return ema;
-  
-  const p = Math.max(1, Math.min(period, series.length));
-  const k = 2 / (p + 1);
-  ema[0] = series[0];
-  for (let i = 1; i < series.length; i++) {
-    ema[i] = series[i] * k + ema[i - 1] * (1 - k);
-  }
-  return ema;
-}
-
-export function calculateWMA(series: number[], period: number): number[] {
-  const wma: number[] = new Array(series.length).fill(series[0]);
-  const p = Math.max(1, Math.min(period, series.length));
-
-  for (let i = 0; i < series.length; i++) {
-    const curP = Math.min(p, i + 1);
-    const denominator = (curP * (curP + 1)) / 2;
-    let sum = 0;
-    for (let j = 0; j < curP; j++) {
-      sum += series[i - curP + 1 + j] * (j + 1);
-    }
-    wma[i] = sum / denominator;
-  }
-  return wma;
-}
-
-export function calculateHMA(series: number[], period: number): number[] {
-  const p = Math.max(2, period);
-  const halfPeriod = Math.max(1, Math.floor(p / 2));
-  const sqrtPeriod = Math.max(1, Math.floor(Math.sqrt(p)));
-  
-  const wmaHalf = calculateWMA(series, halfPeriod);
-  const wmaFull = calculateWMA(series, p);
-  const rawHma: number[] = new Array(series.length).fill(series[0]);
-
-  for (let i = 0; i < series.length; i++) {
-    rawHma[i] = 2 * wmaHalf[i] - wmaFull[i];
-  }
-  return calculateWMA(rawHma, sqrtPeriod);
-}
-
-export function calculateRSI(series: number[], period: number = 14): number[] {
-  const rsi: number[] = new Array(series.length).fill(50);
-  const p = Math.max(1, period);
-  if (series.length <= 1) return rsi;
-
-  let gains = 0, losses = 0;
-  const warmup = Math.min(p, series.length - 1);
-  for (let i = 1; i <= warmup; i++) {
-    const diff = series[i] - series[i - 1];
-    if (diff >= 0) gains += diff;
-    else losses -= diff;
-  }
-
-  let avgGain = gains / (warmup || 1);
-  let avgLoss = losses / (warmup || 1);
-  rsi[warmup] = avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - (100 / (1 + avgGain / avgLoss));
-
-  for (let i = warmup + 1; i < series.length; i++) {
-    const diff = series[i] - series[i - 1];
-    const gain = diff >= 0 ? diff : 0;
-    const loss = diff < 0 ? -diff : 0;
-
-    avgGain = (avgGain * (p - 1) + gain) / p;
-    avgLoss = (avgLoss * (p - 1) + loss) / p;
-
-    rsi[i] = avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - (100 / (1 + avgGain / (avgLoss || 0.0001)));
-  }
-  return rsi;
-}
-
-function calculateATR(highs: number[], lows: number[], closes: number[], period: number = 14): number[] {
-  const p = Math.max(1, period);
-  const atr: number[] = new Array(closes.length).fill(highs[0] - lows[0]);
-  if (closes.length <= 1) return atr;
-
-  const trs: number[] = [highs[0] - lows[0]];
-  for (let i = 1; i < closes.length; i++) {
-    const tr = Math.max(
-      highs[i] - lows[i],
-      Math.abs(highs[i] - closes[i - 1]),
-      Math.abs(lows[i] - closes[i - 1])
-    );
-    trs.push(tr);
-  }
-
-  let sum = 0;
-  const warmup = Math.min(p, trs.length);
-  for (let i = 0; i < warmup; i++) sum += trs[i];
-  atr[warmup - 1] = sum / warmup;
-
-  for (let i = warmup; i < closes.length; i++) {
-    atr[i] = (atr[i - 1] * (p - 1) + trs[i]) / p;
-  }
-  return atr;
-}
-
-export function calculateBollingerBands(closes: number[], period: number = 20, stdDevMultiplier: number = 2.0) {
-  const p = Math.max(2, period);
-  const sma = calculateSMA(closes, p);
-  const upper: number[] = new Array(closes.length).fill(closes[0]);
-  const lower: number[] = new Array(closes.length).fill(closes[0]);
-  const width: number[] = new Array(closes.length).fill(0);
-
-  for (let i = 0; i < closes.length; i++) {
-    const windowStart = Math.max(0, i - p + 1);
-    const windowCount = i - windowStart + 1;
-    let variance = 0;
-    for (let j = windowStart; j <= i; j++) {
-      variance += Math.pow(closes[j] - sma[i], 2);
-    }
-    const stdDev = Math.sqrt(variance / windowCount);
-    upper[i] = sma[i] + stdDevMultiplier * stdDev;
-    lower[i] = sma[i] - stdDevMultiplier * stdDev;
-    width[i] = sma[i] > 0 ? (upper[i] - lower[i]) / sma[i] : 0;
-  }
-  return { middle: sma, upper, lower, width };
-}
-
-export function calculateMACD(closes: number[], fastPeriod: number = 12, slowPeriod: number = 26, signalPeriod: number = 9) {
-  const fastEma = calculateEMA(closes, fastPeriod);
-  const slowEma = calculateEMA(closes, slowPeriod);
-  const macdLine: number[] = new Array(closes.length).fill(0);
-
-  for (let i = 0; i < closes.length; i++) {
-    macdLine[i] = fastEma[i] - slowEma[i];
-  }
-
-  const signalLine = calculateEMA(macdLine, signalPeriod);
-  const histogram: number[] = new Array(closes.length).fill(0);
-
-  for (let i = 0; i < closes.length; i++) {
-    histogram[i] = macdLine[i] - signalLine[i];
-  }
-
-  return { macdLine, signalLine, histogram };
-}
-
-function calculateVWAP(data: OHLCV[]): number[] {
-  const vwap: number[] = new Array(data.length).fill(data[0].close);
-  let cumVol = 0;
-  let cumVolPrice = 0;
-
-  for (let i = 0; i < data.length; i++) {
-    const typicalPrice = (data[i].high + data[i].low + data[i].close) / 3;
-    cumVolPrice += typicalPrice * data[i].volume;
-    cumVol += data[i].volume;
-    vwap[i] = cumVol > 0 ? cumVolPrice / cumVol : typicalPrice;
-  }
-  return vwap;
-}
-
-function calculateSupertrend(highs: number[], lows: number[], closes: number[], period: number = 10, multiplier: number = 3.0): number[] {
-  const atr = calculateATR(highs, lows, closes, period);
-  const st: number[] = new Array(closes.length).fill(NaN);
-  let upper = Infinity;
-  let lower = -Infinity;
-  let isTrendUp = false;
-  for (let i = period - 1; i < closes.length; i++) {
-    const hl2 = (highs[i] + lows[i]) / 2;
-    const upperBand = hl2 + multiplier * atr[i];
-    const lowerBand = hl2 - multiplier * atr[i];
-    if (upperBand < upper || closes[i - 1] > upper) upper = upperBand;
-    if (lowerBand > lower || closes[i - 1] < lower) lower = lowerBand;
-    isTrendUp = isTrendUp ? closes[i] >= lower : closes[i] > upper;
-    st[i] = isTrendUp ? lower : upper;
-  }
-  return st;
-}
-
-export function calculateStochastic(highs: number[], lows: number[], closes: number[], period: number = 14, smoothK: number = 3, smoothD: number = 3) {
-  const p = Math.max(2, period);
-  const kRaw: number[] = new Array(closes.length).fill(50);
-
-  for (let i = 0; i < closes.length; i++) {
-    const windowStart = Math.max(0, i - p + 1);
-    let highestHigh = -Infinity;
-    let lowestLow = Infinity;
-    for (let j = windowStart; j <= i; j++) {
-      if (highs[j] > highestHigh) highestHigh = highs[j];
-      if (lows[j] < lowestLow) lowestLow = lows[j];
-    }
-    const range = highestHigh - lowestLow;
-    kRaw[i] = range === 0 ? 50 : ((closes[i] - lowestLow) / range) * 100;
-  }
-
-  const k = calculateSMA(kRaw, smoothK);
-  const d = calculateSMA(k, smoothD);
-  return { k, d };
-}
-
-function calculateADX(highs: number[], lows: number[], closes: number[], period: number = 14): number[] {
-  const p = Math.max(2, period);
-  const adx: number[] = new Array(closes.length).fill(NaN);
-  let smoothedRange = 0;
-  let positiveMovement = 0;
-  let negativeMovement = 0;
-  let initialDx = 0;
-  for (let i = 1; i < closes.length; i++) {
-    const trueRange = Math.max(
-      highs[i] - lows[i],
-      Math.abs(highs[i] - closes[i - 1]),
-      Math.abs(lows[i] - closes[i - 1])
-    );
-    const upMove = highs[i] - highs[i - 1];
-    const downMove = lows[i - 1] - lows[i];
-
-    const decay = i > p ? (p - 1) / p : 1;
-    smoothedRange = smoothedRange * decay + trueRange;
-    positiveMovement = positiveMovement * decay + (upMove > Math.max(0, downMove) ? upMove : 0);
-    negativeMovement = negativeMovement * decay + (downMove > Math.max(0, upMove) ? downMove : 0);
-    if (i < p) continue;
-
-    const plusDI = smoothedRange > 0 ? positiveMovement / smoothedRange : 0;
-    const minusDI = smoothedRange > 0 ? negativeMovement / smoothedRange : 0;
-    const direction = plusDI + minusDI;
-    const dx = direction > 0 ? 100 * Math.abs(plusDI - minusDI) / direction : 0;
-    if (i < 2 * p) initialDx += dx;
-    if (i === 2 * p - 1) adx[i] = initialDx / p;
-    if (i >= 2 * p) adx[i] = (adx[i - 1] * (p - 1) + dx) / p;
-  }
-  return adx;
-}
-
-export function calculateCCI(highs: number[], lows: number[], closes: number[], period: number = 20): number[] {
-  const p = Math.max(2, period);
-  const cci: number[] = new Array(closes.length).fill(0);
-  const tp: number[] = closes.map((c, i) => (highs[i] + lows[i] + c) / 3);
-  const smaTP = calculateSMA(tp, p);
-
-  for (let i = 0; i < closes.length; i++) {
-    const windowStart = Math.max(0, i - p + 1);
-    const count = i - windowStart + 1;
-    let meanDev = 0;
-    for (let j = windowStart; j <= i; j++) {
-      meanDev += Math.abs(tp[j] - smaTP[i]);
-    }
-    meanDev /= count;
-    cci[i] = meanDev === 0 ? 0 : (tp[i] - smaTP[i]) / (0.015 * meanDev);
-  }
-  return cci;
-}
-
-function calculateOBV(closes: number[], volumes: number[]): number[] {
-  const obv: number[] = new Array(closes.length).fill(0);
-  for (let i = 1; i < closes.length; i++) {
-    if (closes[i] > closes[i - 1]) obv[i] = obv[i - 1] + volumes[i];
-    else if (closes[i] < closes[i - 1]) obv[i] = obv[i - 1] - volumes[i];
-    else obv[i] = obv[i - 1];
-  }
-  return obv;
-}
-
-export function calculateWilliamsR(highs: number[], lows: number[], closes: number[], period: number = 14): number[] {
-  const p = Math.max(2, period);
-  const r: number[] = new Array(closes.length).fill(-50);
-
-  for (let i = 0; i < closes.length; i++) {
-    const windowStart = Math.max(0, i - p + 1);
-    let hh = -Infinity;
-    let ll = Infinity;
-    for (let j = windowStart; j <= i; j++) {
-      if (highs[j] > hh) hh = highs[j];
-      if (lows[j] < ll) ll = lows[j];
-    }
-    const range = hh - ll;
-    r[i] = range === 0 ? -50 : -100 * ((hh - closes[i]) / range);
-  }
-  return r;
-}
-
-function calculateIchimoku(highs: number[], lows: number[], conversion: number = 9, base: number = 26) {
-  const tenkan: number[] = new Array(highs.length).fill(highs[0]);
-  const kijun: number[] = new Array(highs.length).fill(highs[0]);
-
-  const getMid = (arrH: number[], arrL: number[], start: number, end: number) => {
-    let maxH = -Infinity, minL = Infinity;
-    for (let k = start; k <= end; k++) {
-      if (arrH[k] > maxH) maxH = arrH[k];
-      if (arrL[k] < minL) minL = arrL[k];
-    }
-    return (maxH + minL) / 2;
-  };
-
-  for (let i = 0; i < highs.length; i++) {
-    const tStart = Math.max(0, i - conversion + 1);
-    const kStart = Math.max(0, i - base + 1);
-    tenkan[i] = getMid(highs, lows, tStart, i);
-    kijun[i] = getMid(highs, lows, kStart, i);
-  }
-  return { tenkan, kijun };
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // MULTI-TIMEFRAME RESAMPLING
 // ═══════════════════════════════════════════════════════════════════════════
@@ -564,6 +220,8 @@ function resampleOHLCV(data: OHLCV[], base: Timeframe, target: Timeframe): OHLCV
 // DYNAMIC INDICATOR VALUE RESOLVER
 // ═══════════════════════════════════════════════════════════════════════════
 
+export type Direction = 1 | -1;
+
 interface SignalState {
   enteredAt?: number;
   lastTradeAt?: number;
@@ -590,69 +248,35 @@ export const candleIndicators = new Set([
   'MACD_SIGNAL', 'MACD_HISTOGRAM', 'VWAP', 'SUPERTREND', 'STOCHASTIC_K',
   'STOCHASTIC_D', 'ADX', 'CCI', 'OBV', 'WILLIAMS_R', 'ICHIMOKU_TENKAN',
   'ICHIMOKU_KIJUN', 'CHANGE_PCT', 'DONCHIAN_HIGH', 'DONCHIAN_LOW', 'KELTNER_UPPER', 'KELTNER_LOWER',
+  'DEMA', 'TEMA', 'BOLLINGER_WIDTH', 'BOLLINGER_PERCENT_B', 'BOLLINGER_WIDTH_PERCENTILE', 'KELTNER_MIDDLE', 'DONCHIAN_MIDDLE',
+  'HIGHEST', 'LOWEST', 'ICHIMOKU_SENKOU_A', 'ICHIMOKU_SENKOU_B', 'PLUS_DI', 'MINUS_DI', 'STOCH_RSI_K', 'STOCH_RSI_D', 'MFI', 'CMF',
+  'ZSCORE', 'SLOPE', 'ATR_PERCENT', 'ATR_PERCENTILE', 'CHOPPINESS', 'AROON_UP', 'AROON_DOWN', 'PSAR', 'CHANDELIER_LONG', 'CHANDELIER_SHORT',
+  'SESSION_VWAP', 'RSI_DIVERGENCE', 'BULLISH_ENGULFING', 'BEARISH_ENGULFING', 'HAMMER', 'SHOOTING_STAR', 'INSIDE_BAR',
 ]);
 
-function sourcePrice(bar: OHLCV, source: Indicator['source']): number {
-  if (source === 'hl2') return (bar.high + bar.low) / 2;
-  if (source === 'hlc3') return (bar.high + bar.low + bar.close) / 3;
-  if (source === 'ohlc4') return (bar.open + bar.high + bar.low + bar.close) / 4;
-  return bar[source ?? 'close'];
-}
-
-function indicatorSettings(indicator: Indicator) {
-  const p = indicator.parameters;
-  return {
-    period: p?.period ?? (indicator.type === 'SUPERTREND' ? 10 : 14),
-    multiplier: p?.multiplier ?? (indicator.type === 'SUPERTREND' ? 3 : 2),
-    fast: p?.fast ?? 12,
-    slow: p?.slow ?? 26,
-    signal: p?.signal ?? 9,
-    conversion: p?.conversion ?? 9,
-    kijun: p?.base ?? 26,
-    smoothK: p?.smoothK ?? 3,
-    smoothD: p?.smoothD ?? 3,
-  };
-}
-
-function indicatorWarmup(type: Indicator['type'], settings: ReturnType<typeof indicatorSettings>): number {
-  const { period, fast, slow, signal, conversion, kijun, smoothK, smoothD } = settings;
-  switch (type) {
-    case 'PRICE': case 'VOLUME': case 'OBV': case 'VWAP': case 'TIME_SINCE_ENTRY': case 'TIME_SINCE_LAST_TRADE': return 1;
-    case 'MACD': return Math.max(fast, slow);
-    case 'MACD_SIGNAL': case 'MACD_HISTOGRAM': return Math.max(fast, slow) + signal - 1;
-    case 'ICHIMOKU_TENKAN': return conversion;
-    case 'ICHIMOKU_KIJUN': return kijun;
-    case 'ADX': return 2 * Math.max(2, period);
-    case 'RSI': case 'CHANGE_PCT': case 'DONCHIAN_HIGH': case 'DONCHIAN_LOW': return period + 1;
-    case 'HMA': return Math.max(2, period) + Math.floor(Math.sqrt(Math.max(2, period))) - 1;
-    case 'STOCHASTIC_K': return Math.max(2, period) + smoothK - 1;
-    case 'STOCHASTIC_D': return Math.max(2, period) + smoothK + smoothD - 2;
-    case 'BOLLINGER_UPPER': case 'BOLLINGER_LOWER': case 'BOLLINGER_MIDDLE': case 'CCI': case 'WILLIAMS_R': return Math.max(2, period);
-    default: return period;
-  }
-}
-
 /** Closed candles required for this indicator, including its configured offset. */
-export function indicatorRequiredCandles(indicator: Indicator): number {
-  return indicatorWarmup(indicator.type, indicatorSettings(indicator)) + (indicator.offset ?? 0);
+export function indicatorRequiredCandles(indicator: Indicator, timeframe: Timeframe = indicator.timeframe ?? '15m'): number {
+  return indicatorWarmup(indicator.type, indicatorSettings(indicator), intervalMs[timeframe]) + (indicator.offset ?? 0);
 }
 
 export function strategyLookbackByTimeframe(strategy: StrategyDSL): Map<Timeframe, number> {
   const base = strategy.timeframe ?? '15m';
   const filterBars = strategy.filters?.some(filter => filter.volumeFilterMinSMA !== undefined) ? 21
     : strategy.filters?.some(filter => filter.minVolatilityATR !== undefined || filter.maxVolatilityATR !== undefined) ? 14 : 2;
-  const frames = new Map<Timeframe, number>([[base, filterBars]]);
-  for (const condition of [...strategy.entryConditions, ...(strategy.exitConditions ?? [])]) {
+  const riskBars = usesAtrRisk(strategy.riskParameters) ? strategy.riskParameters.atrPeriod ?? 14 : 2;
+  const frames = new Map<Timeframe, number>([[base, Math.max(filterBars, riskBars)]]);
+  for (const condition of strategyConditions(strategy)) {
     const indicators = typeof condition.right === 'object' ? [condition.left, condition.right] : [condition.left];
     for (const indicator of indicators) {
       const timeframe = indicator.timeframe ?? base;
-      const needed = indicatorRequiredCandles(indicator) + Number(condition.comparator.startsWith('CROSSES_'));
+      const needed = indicatorRequiredCandles(indicator, timeframe) + Number(condition.comparator.startsWith('CROSSES_'));
       frames.set(timeframe, Math.max(frames.get(timeframe) ?? 2, needed));
     }
   }
   return frames;
 }
 
+/** The value at one candle. Every indicator the evaluator or a chart reads comes through here. */
 function evaluateIndicatorValue(
   ind: Indicator,
   targetIdx: number,
@@ -662,64 +286,21 @@ function evaluateIndicatorValue(
   const offset = ind.offset ?? 0;
   targetIdx -= offset;
   if (!Number.isInteger(offset) || offset < 0 || targetIdx < 0 || !data[targetIdx]) return NaN;
-
-  const factor = ind.parameters?.factor ?? 1;
-  if (ind.type === 'PRICE') return sourcePrice(data[targetIdx], ind.source) * factor;
-  if (ind.type === 'VOLUME') return data[targetIdx].volume * factor;
-  if (!candleIndicators.has(ind.type)) return NaN;
-
-  const settings = indicatorSettings(ind);
-  const { period, multiplier, fast, slow, signal, conversion, kijun, smoothK, smoothD } = settings;
-  const lengths = [period, fast, slow, signal, conversion, kijun, smoothK, smoothD];
-  if (lengths.some(length => !Number.isInteger(length) || length < 1 || length > 500)) return NaN;
-  if (targetIdx + 1 < indicatorWarmup(ind.type, settings)) return NaN;
+  if (!candleIndicators.has(ind.type) || ind.type.startsWith('TIME_SINCE_')) return NaN;
 
   const cacheKey = JSON.stringify([ind.type, ind.source, Object.entries(ind.parameters ?? {}).sort()]);
-  if (!calcCache.has(cacheKey)) {
-    const evalData = data;
-    const closes = data.map(bar => sourcePrice(bar, ind.source));
-    const highs = data.map(bar => bar.high);
-    const lows = data.map(bar => bar.low);
-    const volumes = data.map(bar => bar.volume);
-
-    let rawIndicatorSeries: number[] = [];
-
-    if (ind.type === 'SMA') rawIndicatorSeries = calculateSMA(closes, period);
-    else if (ind.type === 'EMA') rawIndicatorSeries = calculateEMA(closes, period);
-    else if (ind.type === 'WMA') rawIndicatorSeries = calculateWMA(closes, period);
-    else if (ind.type === 'HMA') rawIndicatorSeries = calculateHMA(closes, period);
-    else if (ind.type === 'RSI') rawIndicatorSeries = calculateRSI(closes, period);
-    else if (ind.type === 'ATR') rawIndicatorSeries = calculateATR(highs, lows, closes, period);
-    else if (ind.type === 'VOLUME_SMA') rawIndicatorSeries = calculateSMA(volumes, period);
-    else if (ind.type === 'BOLLINGER_UPPER') rawIndicatorSeries = calculateBollingerBands(closes, period, multiplier).upper;
-    else if (ind.type === 'BOLLINGER_LOWER') rawIndicatorSeries = calculateBollingerBands(closes, period, multiplier).lower;
-    else if (ind.type === 'BOLLINGER_MIDDLE') rawIndicatorSeries = calculateBollingerBands(closes, period, multiplier).middle;
-    else if (ind.type === 'MACD') rawIndicatorSeries = calculateMACD(closes, fast, slow, signal).macdLine;
-    else if (ind.type === 'MACD_SIGNAL') rawIndicatorSeries = calculateMACD(closes, fast, slow, signal).signalLine;
-    else if (ind.type === 'MACD_HISTOGRAM') rawIndicatorSeries = calculateMACD(closes, fast, slow, signal).histogram;
-    else if (ind.type === 'VWAP') rawIndicatorSeries = calculateVWAP(evalData);
-    else if (ind.type === 'SUPERTREND') rawIndicatorSeries = calculateSupertrend(highs, lows, closes, period, multiplier);
-    else if (ind.type === 'STOCHASTIC_K') rawIndicatorSeries = calculateStochastic(highs, lows, closes, period, smoothK, smoothD).k;
-    else if (ind.type === 'STOCHASTIC_D') rawIndicatorSeries = calculateStochastic(highs, lows, closes, period, smoothK, smoothD).d;
-    else if (ind.type === 'ADX') rawIndicatorSeries = calculateADX(highs, lows, closes, period);
-    else if (ind.type === 'CCI') rawIndicatorSeries = calculateCCI(highs, lows, closes, period);
-    else if (ind.type === 'OBV') rawIndicatorSeries = calculateOBV(closes, volumes);
-    else if (ind.type === 'WILLIAMS_R') rawIndicatorSeries = calculateWilliamsR(highs, lows, closes, period);
-    else if (ind.type === 'ICHIMOKU_TENKAN') rawIndicatorSeries = calculateIchimoku(highs, lows, conversion, kijun).tenkan;
-    else if (ind.type === 'ICHIMOKU_KIJUN') rawIndicatorSeries = calculateIchimoku(highs, lows, conversion, kijun).kijun;
-    else if (ind.type === 'CHANGE_PCT') rawIndicatorSeries = closes.map((close, i) => (close / closes[i - period] - 1) * 100);
-    else if (ind.type === 'DONCHIAN_HIGH') rawIndicatorSeries = highs.map((_, i) => Math.max(...highs.slice(Math.max(0, i - period), i)));
-    else if (ind.type === 'DONCHIAN_LOW') rawIndicatorSeries = lows.map((_, i) => Math.min(...lows.slice(Math.max(0, i - period), i)));
-    else if (ind.type === 'KELTNER_UPPER' || ind.type === 'KELTNER_LOWER') {
-      const atr = calculateATR(highs, lows, closes, period);
-      const direction = ind.type === 'KELTNER_UPPER' ? 1 : -1;
-      rawIndicatorSeries = calculateEMA(closes, period).map((ema, i) => ema + direction * multiplier * atr[i]);
-    }
-
-    calcCache.set(cacheKey, rawIndicatorSeries);
+  let series = calcCache.get(cacheKey);
+  if (!series) {
+    series = seriesFor(ind, data);
+    calcCache.set(cacheKey, series);
   }
+  return (series[targetIdx] ?? NaN) * (ind.parameters?.factor ?? 1);
+}
 
-  return (calcCache.get(cacheKey)?.[targetIdx] ?? NaN) * factor;
+/** One value per bar, exactly as the evaluator reads it: NaN until warm, with offset and factor applied. Bars use the indicator's own timeframe. */
+export function indicatorSeries(indicator: Indicator, bars: OHLCV[]): number[] {
+  const cache = new Map<string, number[]>();
+  return bars.map((_, index) => evaluateIndicatorValue(indicator, index, bars, cache));
 }
 
 export function compareConditionValues(
@@ -729,7 +310,7 @@ export function compareConditionValues(
   switch (comparator) {
     case 'GREATER_THAN': return left > right;
     case 'LESS_THAN': return left < right;
-    case 'EQUAL': return Math.abs(left - right) < 1e-8;
+    case 'EQUAL': return left === right || Math.abs(left - right) < 1e-8 * Math.min(1, Math.max(Math.abs(left), Math.abs(right)));
     case 'GREATER_THAN_OR_EQUAL': return left >= right;
     case 'LESS_THAN_OR_EQUAL': return left <= right;
     case 'CROSSES_ABOVE':
@@ -810,8 +391,9 @@ export function createCandleEvaluator(base: Timeframe, data: OHLCV[], externalSe
       });
     }
 
-    // The existing score gate assigns one point to each true condition.
-    if (typeof gate === 'number') return gate > 0 && conditions.filter(condition => matches(condition, false)).length >= gate;
+    // A score gate assigns one point to each true condition. Required conditions must hold and earn no points.
+    if (typeof gate === 'number') return gate > 0 && conditions.every(condition => !condition.required || matches(condition, false)) &&
+      conditions.filter(condition => !condition.required && matches(condition, false)).length >= gate;
     if (gate) return conditions.some(condition => matches(condition, false));
     let group = true;
     let groupHasTimer = false;
@@ -867,20 +449,45 @@ export function createStrategyEvaluator(strategy: StrategyDSL, data: OHLCV[], ex
     return { sessions, daysOfWeek, rules };
   });
 
+  const primary: Direction = strategy.action.type === 'SELL' ? -1 : 1;
+  const rules = (direction: Direction) => direction === primary ? strategy : strategy.oppositeSide;
+  const { riskParameters: risk } = strategy;
+  let atrSeries: number[] | undefined;
+
+  function enters(direction: Direction, index: number, state?: SignalState): boolean {
+    return evaluate(rules(direction)?.entryConditions ?? [], index, state, entryGate, { allowInitialCooldown: true });
+  }
+
+  /** The direction to enter on this candle. Rules for both directions at once cancel out. */
+  function signal(index: number, state?: SignalState): Direction | undefined {
+    const long = enters(1, index, state);
+    if (long === enters(-1, index, state)) return;
+    const timestamp = data[index].timestamp + intervalMs[base];
+    const allowed = filters?.every(({ sessions, daysOfWeek, rules }) =>
+      (!daysOfWeek?.length || daysOfWeek.includes(new Date(timestamp).getUTCDay() || 7)) &&
+      (!sessions?.length || sessions.some(session => sessionIsOpen(session, timestamp))) &&
+      (!rules.length || evaluate(rules, index, state))) ?? true;
+    return allowed ? long ? 1 : -1 : undefined;
+  }
+
   return {
+    signal,
+    /** Whether the strategy's main direction enters on this candle. */
     entry(index: number, state?: SignalState) {
-      if (!evaluate(strategy.entryConditions, index, state, entryGate, { allowInitialCooldown: true })) return false;
-      const timestamp = data[index].timestamp + intervalMs[base];
-      return filters?.every(({ sessions, daysOfWeek, rules }) =>
-        (!daysOfWeek?.length || daysOfWeek.includes(new Date(timestamp).getUTCDay() || 7)) &&
-        (!sessions?.length || sessions.some(session => sessionIsOpen(session, timestamp))) &&
-        (!rules.length || evaluate(rules, index, state))) ?? true;
+      return signal(index, state) === primary;
     },
-    exit(index: number, state?: SignalState) {
-      return evaluate(strategy.exitConditions ?? [], index, state);
+    exit(index: number, state?: SignalState, direction: Direction = primary) {
+      return evaluate(rules(direction)?.exitConditions ?? [], index, state);
     },
-    exitOnTrade(index: number, state: SignalState, tradeClock: TradeSignalClock) {
-      return evaluate(strategy.exitConditions ?? [], index, state, false, { tradeClock });
+    exitOnTrade(index: number, state: SignalState, tradeClock: TradeSignalClock, direction: Direction = primary) {
+      return evaluate(rules(direction)?.exitConditions ?? [], index, state, false, { tradeClock });
+    },
+    /** The ATR that stop and target distances use, on this candle. */
+    riskAtr(index: number): number {
+      if (!usesAtrRisk(risk)) return NaN;
+      const period = risk.atrPeriod ?? 14;
+      atrSeries ??= calculateATR(data.map(bar => bar.high), data.map(bar => bar.low), data.map(bar => bar.close), period);
+      return index < period - 1 ? NaN : atrSeries[index] ?? NaN;
     },
   };
 }
@@ -903,16 +510,12 @@ export function runLocalBacktest(
   const symbol = strategy?.instruments[0]?.symbol ?? 'BTC/USDT';
   const tf = strategy?.timeframe ?? '15m';
   const duration = intervalMs[tf];
-  if (!data.length && tradeStartTimestamp === undefined) {
-    const { price, volatility } = getRealisticAssetPrice(symbol);
-    data = generateMockData(90, price, tf, volatility, `${symbol}_${tf}_90`);
-  }
 
   const first = tradeStartTimestamp === undefined ? 0 : data.findIndex(bar => bar.timestamp >= tradeStartTimestamp);
   const startIndex = first < 0 ? data.length : first;
   const startPrice = data[startIndex]?.close ?? 1;
   const endPrice = data[startIndex] ? data.at(-1)!.close : startPrice;
-  const direction = strategy?.action.type === 'SELL' ? -1 : 1;
+  const primary: Direction = strategy?.action.type === 'SELL' ? -1 : 1;
   const effectiveLeverage = strategy?.action.leverage ?? strategy?.riskParameters.leverage ?? leverage;
   const risk: RiskParameters = strategy?.riskParameters ?? { stopLossPercentage: 3, takeProfitPercentage: 6 };
   const targets = profitTargets(risk);
@@ -940,9 +543,12 @@ export function runLocalBacktest(
   let totalFundingCost = 0;
   let totalDuration = 0;
   let lastTradeAt: number | undefined;
-  let pendingLimit: number | undefined;
+  let pendingLimit: { price: number; atr: number } | undefined;
+  let skippedStops = 0;
   let account = markAccountRisk(undefined, risk, cashEquity, data[startIndex]?.timestamp ?? 0);
   let position: {
+    direction: Direction;
+    risk: RiskParameters;
     openedAt: number;
     entryIndex: number;
     entry: number;
@@ -956,24 +562,31 @@ export function runLocalBacktest(
   function markedEquity(price: number) {
     if (!position) return cashEquity;
     const margin = position.entry * position.qty / effectiveLeverage;
-    const openPnl = (price - position.entry) * position.qty * direction;
+    const openPnl = (price - position.entry) * position.qty * position.direction;
     return Math.max(0, cashEquity + Math.max(-margin, openPnl));
   }
 
-  function openPosition(index: number, fillAt: number, referencePrice: number) {
+  function openPosition(index: number, fillAt: number, referencePrice: number, direction: Direction, atr: number) {
     const entry = referencePrice * (maker ? 1 : 1 + direction * slipRate);
-    const size = calculatePositionSize(executionStrategy, cashEquity, cashEquity, entry, effectiveLeverage);
+    const resolved = resolveRisk(risk, { atr, price: entry, direction, leverage: effectiveLeverage });
+    if (!resolved) {
+      skippedStops++;
+      return;
+    }
+    const size = calculatePositionSize({ ...executionStrategy, riskParameters: resolved }, cashEquity, cashEquity, entry, effectiveLeverage);
     if (!size) return;
     position = {
+      direction, risk: resolved,
       openedAt: fillAt, entryIndex: index, entry, entrySlippage: Math.abs(entry - referencePrice),
       initialQty: size.qty, qty: size.qty, realizedPnl: 0,
-      protection: { bestPrice: entry, nextTarget: 0, breakEven: false, trailingPct: risk.trailingStopPercentage },
+      protection: { bestPrice: entry, nextTarget: 0, breakEven: false, trailingPct: resolved.trailingStopPercentage },
     };
     lastTradeAt = fillAt;
   }
 
   function closePosition(index: number, fillAt: number, referencePrice: number, quantity: number, reason: ExecutedTrade['reason']) {
     if (!position || quantity <= 0) return;
+    const { direction } = position;
     const qty = Math.min(quantity, position.qty);
     const exitPrice = referencePrice * (1 - direction * slipRate);
     const durationMs = Math.max(0, fillAt - position.openedAt);
@@ -1026,29 +639,30 @@ export function runLocalBacktest(
     }
   }
 
-  const executionIssue = strategy ? simulationRiskError(strategy) ?? (
+  let executionIssue = strategy ? simulationRiskError(strategy) ?? (strategy.oppositeSide && orderType !== 'MARKET'
+    ? 'Strategies that trade both directions use market orders.' : undefined) ?? (
     strategy.instruments.length !== 1 || !['BUY', 'SELL'].includes(strategy.action.type) || (orderType !== 'MARKET' && !maker)
       ? 'This backtest supports single-market strategies with long or short market and limit entries.'
       : undefined) ?? (
     strategy.action.limitPriceOffsetPct !== undefined && (!maker || strategy.action.limitPriceOffsetPct < 0 ||
-      (direction === 1 && strategy.action.limitPriceOffsetPct >= 100))
+      (primary === 1 && strategy.action.limitPriceOffsetPct >= 100))
       ? 'A limit offset requires a limit order and an attainable, nonnegative percentage.'
       : undefined) : undefined;
   for (let i = startIndex; i < data.length; i++) {
     const candle = data[i];
     const closeAt = candle.timestamp + duration;
     const isLast = i === data.length - 1;
+    const direction = position?.direction ?? primary;
     const adverse = direction === 1 ? candle.low : candle.high;
     let favorable = direction === 1 ? candle.high : candle.low;
-    // When a candle hits both stop and target, the intrabar order is unknown. Process existing stops first.
-    const hadPosition = !!position;
     account = markAccountRisk(account, risk, markedEquity(candle.open), candle.timestamp);
     if (!riskAllowsEntry(account, risk)) pendingLimit = undefined;
-    if (pendingLimit !== undefined && (adverse - pendingLimit) * direction <= 0) {
-      const fill = (candle.open - pendingLimit) * direction < 0 ? candle.open : pendingLimit;
-      openPosition(i, candle.timestamp, fill);
+    if (pendingLimit !== undefined && (adverse - pendingLimit.price) * direction <= 0) {
+      const { price, atr } = pendingLimit;
+      const fill = (candle.open - price) * direction < 0 ? candle.open : price;
+      openPosition(i, candle.timestamp, fill, direction, atr);
       // An intrabar limit touch gives no evidence that the favorable extreme came after the fill.
-      if ((candle.open - pendingLimit) * direction > 0) {
+      if ((candle.open - price) * direction > 0) {
         favorable = (candle.close - fill) * direction > 0 ? candle.close : fill;
       }
       pendingLimit = undefined;
@@ -1057,8 +671,9 @@ export function runLocalBacktest(
     if (position && (account.dailyHalt || account.portfolioHalt)) {
       closePosition(i, candle.timestamp, candle.open, position.qty, 'RISK_LIMIT');
     }
+    // When a candle hits both stop and target, the intrabar order is unknown. Process existing stops first.
     if (position) {
-      const stop = adverseExit(position.protection, risk, position.entry, direction, effectiveLeverage, adverse);
+      const stop = adverseExit(position.protection, position.risk, position.entry, direction, effectiveLeverage, adverse);
       if (stop?.level !== undefined) {
         const fill = (candle.open - stop.level) * direction < 0 ? candle.open : stop.level;
         closePosition(i, closeAt, fill, position.qty, stop.reason);
@@ -1069,29 +684,37 @@ export function runLocalBacktest(
       const target = targets[position.protection.nextTarget];
       const level = priceAtGain(position.entry, direction, target.targetPercentage);
       if ((favorable - level) * direction < -1e-10) break;
-      position.protection = advanceProtection(position.protection, risk, position.entry, direction, level, target);
+      position.protection = advanceProtection(position.protection, position.risk, position.entry, direction, level, target);
       closePosition(i, closeAt, level, position.initialQty * target.allocationPercentage / 100, 'TAKE_PROFIT');
     }
 
-    if (position && !targets.length && risk.takeProfitPercentage) {
-      const level = priceAtGain(position.entry, direction, risk.takeProfitPercentage);
+    if (position && !targets.length && position.risk.takeProfitPercentage) {
+      const level = priceAtGain(position.entry, direction, position.risk.takeProfitPercentage);
       if ((favorable - level) * direction >= -1e-10) closePosition(i, closeAt, level, position.qty, 'TAKE_PROFIT');
     }
 
     account = markAccountRisk(account, risk, markedEquity(candle.close), closeAt);
     if (position) {
-      position.protection = advanceProtection(position.protection, risk, position.entry, direction, favorable);
-      const signalExit = evaluate?.exit(i, { enteredAt: position.openedAt, lastTradeAt });
+      position.protection = advanceProtection(position.protection, position.risk, position.entry, direction, favorable);
+      const timing = { enteredAt: position.openedAt, lastTradeAt };
+      const reverse = !!strategy?.oppositeSide && evaluate?.signal(i, timing) === -direction;
+      const signalExit = reverse || evaluate?.exit(i, timing, direction);
       if (account.dailyHalt || account.portfolioHalt) {
         closePosition(i, closeAt, candle.close, position.qty, 'RISK_LIMIT');
       } else if (signalExit || isLast) {
         closePosition(i, closeAt, candle.close, position.qty, signalExit ? 'SIGNAL_EXIT' : 'END_OF_DATA');
+        account = markAccountRisk(account, risk, cashEquity, closeAt);
+        if (reverse && !isLast && !executionIssue && riskAllowsEntry(account, risk)) {
+          openPosition(i, closeAt, candle.close, direction === 1 ? -1 : 1, evaluate!.riskAtr(i));
+        }
       }
-    } else if (!hadPosition && lastTradeAt !== closeAt && !isLast && pendingLimit === undefined && !executionIssue && riskAllowsEntry(account, risk)) {
-      const signal = evaluate ? evaluate.entry(i, { lastTradeAt }) : i % 18 === 0;
+    } else if (!isLast && pendingLimit === undefined && !executionIssue && riskAllowsEntry(account, risk)) {
+      // A position stopped out during this candle leaves its close free for a new signal, as in paper trading.
+      const signal = evaluate ? evaluate.signal(i, { lastTradeAt }) : i % 18 === 0 ? primary : undefined;
+      const atr = evaluate?.riskAtr(i) ?? NaN;
       if (signal) {
-        if (maker) pendingLimit = candle.close * (1 - direction * Math.max(0, strategy?.action.limitPriceOffsetPct ?? 0) / 100);
-        else openPosition(i, closeAt, candle.close);
+        if (maker) pendingLimit = { price: candle.close * (1 - signal * Math.max(0, strategy?.action.limitPriceOffsetPct ?? 0) / 100), atr };
+        else openPosition(i, closeAt, candle.close, signal, atr);
       }
     }
 
@@ -1106,6 +729,10 @@ export function runLocalBacktest(
       benchmark: Math.round(initialCapital * (candle.close / startPrice)),
       drawdownPct: +(drawdown * 100).toFixed(1),
     });
+  }
+
+  if (skippedStops && !trades.length) {
+    executionIssue ??= 'Entry signals appeared, but the ATR stop or target was too wide to place at this leverage. Lower the leverage or the ATR multiple.';
   }
 
   const totalTrades = trades.length;

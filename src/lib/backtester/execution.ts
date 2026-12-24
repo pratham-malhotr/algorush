@@ -1,9 +1,67 @@
 import type { RiskParameters, StrategyDSL, TakeProfitTarget } from '../types/strategy';
 
+/** Whether a stop loss is set, as a percentage or as an ATR distance. */
+export function hasStopLoss(risk: RiskParameters): boolean {
+  return !!(risk.stopLossPercentage || risk.stopLossAtrMultiple);
+}
+
+export function usesAtrRisk(risk: RiskParameters): boolean {
+  return risk.stopLossAtrMultiple !== undefined || risk.takeProfitAtrMultiple !== undefined || risk.trailingStopAtrMultiple !== undefined;
+}
+
+/**
+ * Turns ATR and R distances into percentages of the fill price, fixed for the position's life.
+ * Returns nothing when a distance is unknown or cannot be reached, in which case there is no entry.
+ */
+export function resolveRisk(risk: RiskParameters, { atr, price, direction, leverage }: { atr: number; price: number; direction: 1 | -1; leverage: number }): RiskParameters | undefined {
+  const { stopLossAtrMultiple, takeProfitAtrMultiple, trailingStopAtrMultiple, takeProfitRMultiple, ...fixed } = risk;
+  if (!usesAtrRisk(risk) && takeProfitRMultiple === undefined) return fixed;
+  if (usesAtrRisk(risk) && !(Number.isFinite(atr) && atr > 0 && price > 0)) return;
+  const percent = (multiple: number) => multiple * atr / price * 100;
+  const resolved: RiskParameters = { ...fixed };
+  const liquidation = 100 / Math.max(1, leverage);
+  if (stopLossAtrMultiple !== undefined) {
+    resolved.stopLossPercentage = percent(stopLossAtrMultiple);
+    if (!(resolved.stopLossPercentage > 0 && resolved.stopLossPercentage < liquidation)) return;
+  }
+  if (trailingStopAtrMultiple !== undefined) {
+    resolved.trailingStopPercentage = percent(trailingStopAtrMultiple);
+    // On its own a trailing stop is also the first stop, so it has to sit inside the liquidation price.
+    if (!(resolved.trailingStopPercentage > 0 && resolved.trailingStopPercentage < (resolved.stopLossPercentage ? 100 : liquidation))) return;
+  }
+  if (takeProfitAtrMultiple !== undefined) resolved.takeProfitPercentage = percent(takeProfitAtrMultiple);
+  if (takeProfitRMultiple !== undefined) {
+    if (!resolved.stopLossPercentage) return;
+    resolved.takeProfitPercentage = takeProfitRMultiple * resolved.stopLossPercentage;
+  }
+  const target = resolved.takeProfitPercentage;
+  if (target !== undefined && !(target > 0 && (direction === 1 || target < 100))) return;
+  return resolved;
+}
+
 export function simulationRiskError(strategy: StrategyDSL): string | undefined {
   const risk = strategy.riskParameters;
+  const shorts = strategy.action.type === 'SELL' || !!strategy.oppositeSide;
+  if ((risk.stopLossPercentage !== undefined && risk.stopLossAtrMultiple !== undefined) ||
+      (risk.trailingStopPercentage !== undefined && risk.trailingStopAtrMultiple !== undefined)) {
+    return 'The stop is set both as a percentage and as an ATR distance. Which one should it use?';
+  }
+  if ([risk.takeProfitPercentage, risk.takeProfitAtrMultiple, risk.takeProfitRMultiple].filter(value => value !== undefined).length > 1 ||
+      (risk.takeProfitLadder?.length && (risk.takeProfitAtrMultiple !== undefined || risk.takeProfitRMultiple !== undefined))) {
+    return 'The profit target is set in more than one way. Should it use a percentage, an ATR distance, a multiple of the stop, or staged targets?';
+  }
+  if ([risk.stopLossAtrMultiple, risk.takeProfitAtrMultiple, risk.trailingStopAtrMultiple, risk.takeProfitRMultiple]
+      .some(value => value !== undefined && !(value > 0 && value <= 100))) {
+    return 'Use ATR and risk-reward multiples above 0 and up to 100.';
+  }
+  if (risk.atrPeriod !== undefined && (!Number.isInteger(risk.atrPeriod) || risk.atrPeriod < 1 || risk.atrPeriod > 500)) {
+    return 'Use a whole number from 1 to 500 candles for the ATR period.';
+  }
+  if (risk.takeProfitRMultiple !== undefined && !hasStopLoss(risk)) {
+    return 'A target set as a multiple of the risk needs a stop loss. Where should the stop go?';
+  }
   const percentages = [risk.riskPerTradePct, risk.maxDailyDrawdownPct, risk.maxPortfolioLossPct];
-  const shortTargets = strategy.action.type === 'SELL' ? [risk.takeProfitPercentage, risk.breakEvenTriggerPct] : [];
+  const shortTargets = shorts ? [risk.takeProfitPercentage, risk.breakEvenTriggerPct] : [];
   const priceMoves = [risk.stopLossPercentage, risk.trailingStopPercentage, ...shortTargets];
   if (percentages.some(value => value !== undefined && (value <= 0 || value > 100)) ||
       priceMoves.some(value => value !== undefined && (value <= 0 || value >= 100)) ||
@@ -13,10 +71,10 @@ export function simulationRiskError(strategy: StrategyDSL): string | undefined {
   if (risk.maxConsecutiveLosses !== undefined && (!Number.isInteger(risk.maxConsecutiveLosses) || risk.maxConsecutiveLosses < 1)) {
     return 'Set the consecutive loss limit to a positive whole number.';
   }
-  if (risk.riskPerTradePct !== undefined && !risk.stopLossPercentage) return 'Per-trade risk sizing needs a stop loss.';
+  if (risk.riskPerTradePct !== undefined && !hasStopLoss(risk)) return 'Per-trade risk sizing needs a stop loss.';
   const targets = profitTargets(risk);
   if (targets.some((target, index) => target.targetPercentage <= 0 ||
-      (strategy.action.type === 'SELL' && target.targetPercentage >= 100) ||
+      (shorts && target.targetPercentage >= 100) ||
       target.allocationPercentage <= 0 ||
       (target.trailingStopPct !== undefined && (target.trailingStopPct <= 0 || target.trailingStopPct >= 100)) ||
       (index > 0 && target.targetPercentage === targets[index - 1].targetPercentage)) ||

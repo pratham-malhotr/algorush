@@ -1,12 +1,14 @@
-import { conditionUsesElapsedTime, createStrategyEvaluator, type CandleSeries } from '@/lib/backtester/engine'
-import { advanceProtection, adverseExit, markAccountRisk, priceAtGain, profitTargets, riskAllowsEntry, type AccountRiskState, type PositionProtection } from '@/lib/backtester/execution'
+import { conditionUsesElapsedTime, createStrategyEvaluator, type CandleSeries, type Direction } from '@/lib/backtester/engine'
+import { advanceProtection, adverseExit, markAccountRisk, priceAtGain, profitTargets, resolveRisk, riskAllowsEntry, type AccountRiskState, type PositionProtection } from '@/lib/backtester/execution'
 import { hasCurrentCandles, intervalMs, isFreshTrade, latestCloseTime, strategyTimeframes, type MarketTrade } from './market'
 import { paperPositionSize, paperStrategyError } from './strategy'
-import type { StrategyDSL, Timeframe } from '@/lib/types/strategy'
+import type { RiskParameters, StrategyDSL, Timeframe } from '@/lib/types/strategy'
 
 // The paper trading rules. The browser runs them for guests and the server runs them for signed-in users.
 
 const maxTrades = 500
+/** Binance Spot's standard rate. Each strategy exit pays for both sides, as in a backtest. */
+export const paperFeeRate = 0.001
 
 export interface Position {
   symbol: string
@@ -23,6 +25,8 @@ export interface Position {
   initialQty?: number
   realizedPnl?: number
   protection?: PositionProtection
+  /** The strategy's risk settings with ATR distances fixed as percentages at entry. Positions saved by older versions have none. */
+  risk?: RiskParameters
 }
 
 export interface Trade {
@@ -34,6 +38,8 @@ export interface Trade {
   time: string
   marketTradeId?: number
   strategyId?: string
+  /** Entry and exit fees, charged when a strategy closes. */
+  fee?: number
 }
 
 export interface ActiveStrategy {
@@ -99,6 +105,9 @@ function markPosition(position: Position, price: number): Position {
     unrealizedPnlPercent: pnl / (position.avgPrice * position.qty) * 100,
   }
 }
+
+const roundTripFee = (position: Position, qty: number, price: number) =>
+  position.strategyId ? qty * (position.avgPrice + price) * paperFeeRate : 0
 
 function equityOf(balance: number, positions: Position[]) {
   return balance + positions.reduce((value, position) => value + collateral(position) + (position.unrealizedPnl ?? 0), 0)
@@ -193,20 +202,21 @@ export function applyMarketTrade(state: PaperAccount, symbol: string, trade: Mar
   let balance = state.balance
   let positions = state.positions.map(position => position.symbol === symbol ? markPosition(position, trade.price) : position)
   const trades = [...state.trades]
-  function fill(position: Position, closing: boolean, qty = position.qty) {
+  function fill(position: Position, closing: boolean, qty = position.qty, fee = 0) {
     const buy = (position.side !== 'SHORT') !== closing
     trades.unshift({
       id: crypto.randomUUID(), symbol, type: buy ? 'BUY' : 'SELL', qty,
       price: trade.price, time: new Date(trade.timestamp).toISOString(),
-      marketTradeId: trade.id, strategyId: position.strategyId,
+      marketTradeId: trade.id, strategyId: position.strategyId, ...(fee ? { fee } : {}),
     })
   }
 
   if (state.pendingHalt) {
     for (const position of positions.filter(p => p.symbol === symbol && trade.timestamp > Math.max(p.openedAt ?? 0, state.haltRequestedAt ?? 0))) {
-      balance += collateral(position) + (position.unrealizedPnl ?? 0)
+      const fee = roundTripFee(position, position.qty, trade.price)
+      balance = Math.max(0, balance + collateral(position) + (position.unrealizedPnl ?? 0) - fee)
       positions = positions.filter(p => p !== position)
-      fill(position, true)
+      fill(position, true, position.qty, fee)
     }
   }
 
@@ -222,13 +232,16 @@ export function applyMarketTrade(state: PaperAccount, symbol: string, trade: Mar
     const lastIndex = (data?.length ?? 0) - 1
     const signalAt = data ? data[lastIndex].timestamp + intervalMs[base] : 0
     const newSignal = signalAt > (active.lastSignalBar ?? 0)
-    const hasTimedExit = position && strategy.exitConditions?.some(conditionUsesElapsedTime)
+    const primary: Direction = strategy.action.type === 'SELL' ? -1 : 1
+    const direction: Direction = position?.side === 'SHORT' ? -1 : 1
+    const exitRules = direction === primary ? strategy.exitConditions : strategy.oppositeSide?.exitConditions
+    const hasTimedExit = position && exitRules?.some(conditionUsesElapsedTime)
     const evaluate = newSignal || hasTimedExit ? createStrategyEvaluator(strategy, data ?? [], snapshot) : undefined
     const timing = { enteredAt: position?.openedAt, lastTradeAt: active.lastFillAt }
     const risk = strategy.riskParameters
     const leverage = strategy.action.leverage ?? risk.leverage ?? 1
     const accountRisk = markAccountRisk(active.accountRisk, risk, equityOf(balance, positions), trade.timestamp)
-    const updated = { ...active, accountRisk, lastSignalBar: newSignal ? signalAt : active.lastSignalBar }
+    const updated: ActiveStrategy = { ...active, accountRisk, lastSignalBar: newSignal ? signalAt : active.lastSignalBar }
     let realized = active.realizedPnl ?? 0
 
     function reducePosition(quantity: number, protection?: PositionProtection) {
@@ -237,11 +250,12 @@ export function applyMarketTrade(state: PaperAccount, symbol: string, trade: Mar
       const qty = Math.min(current.qty, quantity)
       const fraction = qty / current.qty
       const margin = collateral(current) * fraction
-      const pnl = (current.unrealizedPnl ?? 0) * fraction
+      const fee = roundTripFee(current, qty, trade.price)
+      const pnl = (current.unrealizedPnl ?? 0) * fraction - fee
       const tradePnl = (current.realizedPnl ?? 0) + pnl
       const initialQty = current.initialQty ?? current.qty
-      fill(current, true, qty)
-      balance += margin + pnl
+      fill(current, true, qty, fee)
+      balance = Math.max(0, balance + margin + pnl)
       realized += pnl
       updated.lastFillAt = trade.timestamp
       updated.realizedPnl = realized
@@ -258,44 +272,54 @@ export function applyMarketTrade(state: PaperAccount, symbol: string, trade: Mar
       }
     }
 
+    let signal: Direction | undefined
     if (position) {
+      const heldRisk = position.risk ?? risk
       const signalExit = evaluate?.exitOnTrade(lastIndex, timing, {
         timestamp: trade.timestamp,
         previousTimestamp: previousTrade?.timestamp,
         includeCandleOnly: newSignal && signalAt > (position.openedAt ?? 0),
-      })
-      const direction = position.side === 'SHORT' ? -1 : 1
+      }, direction)
+      if (strategy.oppositeSide && newSignal && signalAt > (position.openedAt ?? 0)) signal = evaluate?.signal(lastIndex, timing)
+      const reverse = signal === -direction
       const targets = profitTargets(risk)
       let protection = position.protection ?? {
-        bestPrice: position.bestPrice ?? position.avgPrice, nextTarget: 0, breakEven: false, trailingPct: risk.trailingStopPercentage,
+        bestPrice: position.bestPrice ?? position.avgPrice, nextTarget: 0, breakEven: false, trailingPct: heldRisk.trailingStopPercentage,
       }
-      const stop = adverseExit(protection, risk, position.avgPrice, direction, leverage, trade.price)
+      const stop = adverseExit(protection, heldRisk, position.avgPrice, direction, leverage, trade.price)
       if (stop || accountRisk.dailyHalt || accountRisk.portfolioHalt) reducePosition(position.qty)
       while (position && targets[protection.nextTarget]) {
         const target = targets[protection.nextTarget]
         const level = priceAtGain(position.avgPrice, direction, target.targetPercentage)
         if ((trade.price - level) * direction < -1e-10) break
-        protection = advanceProtection(protection, risk, position.avgPrice, direction, trade.price, target)
+        protection = advanceProtection(protection, heldRisk, position.avgPrice, direction, trade.price, target)
         reducePosition((position.initialQty ?? position.qty) * target.allocationPercentage / 100, protection)
       }
       if (position) {
-        const takeProfit = !targets.length && risk.takeProfitPercentage &&
-          (trade.price - priceAtGain(position.avgPrice, direction, risk.takeProfitPercentage)) * direction >= -1e-10
-        if (takeProfit || signalExit) reducePosition(position.qty)
+        const takeProfit = !targets.length && heldRisk.takeProfitPercentage &&
+          (trade.price - priceAtGain(position.avgPrice, direction, heldRisk.takeProfitPercentage)) * direction >= -1e-10
+        if (takeProfit || signalExit || reverse) reducePosition(position.qty)
       }
-      if (position) position.protection = advanceProtection(protection, risk, position.avgPrice, direction, trade.price)
-      return { ...updated, pnl: realized + (position?.unrealizedPnl ?? 0), hasTriggeredEntry: !!position }
+      if (position) position.protection = advanceProtection(protection, heldRisk, position.avgPrice, direction, trade.price)
+      updated.pnl = realized + (position?.unrealizedPnl ?? 0)
+      updated.hasTriggeredEntry = !!position
+      // A signal for the other side opens the reverse position on the same trade that closed this one.
+      if (position || !reverse) return updated
+    } else {
+      signal = evaluate?.signal(lastIndex, timing)
     }
 
-    if (!riskAllowsEntry(accountRisk, risk) || !evaluate?.entry(lastIndex, timing)) return updated
-    const size = paperPositionSize(strategy, balance, equityOf(balance, positions), trade.price)
+    if (!signal || !evaluate || !riskAllowsEntry(accountRisk, risk)) return updated
+    const entryRisk = resolveRisk(risk, { atr: evaluate.riskAtr(lastIndex), price: trade.price, direction: signal, leverage })
+    if (!entryRisk) return updated
+    const size = paperPositionSize({ ...strategy, riskParameters: entryRisk }, balance, equityOf(balance, positions), trade.price)
     if (!size) return updated
     const opened: Position = {
       ...size, symbol, avgPrice: trade.price, currentPrice: trade.price,
-      side: strategy.action.type === 'SELL' ? 'SHORT' : 'LONG',
+      side: signal === -1 ? 'SHORT' : 'LONG',
       strategyId: active.id, openedAt: trade.timestamp, bestPrice: trade.price, unrealizedPnl: 0,
-      initialQty: size.qty,
-      protection: { bestPrice: trade.price, nextTarget: 0, breakEven: false, trailingPct: risk.trailingStopPercentage },
+      initialQty: size.qty, risk: entryRisk,
+      protection: { bestPrice: trade.price, nextTarget: 0, breakEven: false, trailingPct: entryRisk.trailingStopPercentage },
     }
     balance = Math.max(0, balance - size.margin)
     positions.push(opened)

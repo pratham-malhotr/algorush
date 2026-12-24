@@ -1,6 +1,13 @@
 import { candleIndicators, strategyLookbackByTimeframe } from '@/lib/backtester/engine'
-import { calculatePositionSize, simulationRiskError } from '@/lib/backtester/execution'
-import { StrategyDSLSchema, type StrategyDSL } from '@/lib/types/strategy'
+import { calculatePositionSize, hasStopLoss, simulationRiskError } from '@/lib/backtester/execution'
+import { parameterError } from '@/lib/backtester/indicators'
+import { strategyConditions } from './market'
+import { StrategyDSLSchema, type Condition, type StrategyDSL, type Timeframe } from '@/lib/types/strategy'
+
+function usesVwap(conditions: Condition[], timeframe: Timeframe | undefined): boolean {
+  return conditions.some(({ left, right }) => [left, right].some(side =>
+    typeof side === 'object' && side.type.endsWith('VWAP') && side.timeframe === timeframe))
+}
 
 export function paperStrategyError(strategy: StrategyDSL): string | undefined {
   if (!StrategyDSLSchema.safeParse(strategy).success) return 'Build a valid strategy before starting the demo.'
@@ -12,17 +19,19 @@ export function paperStrategyError(strategy: StrategyDSL): string | undefined {
     return 'The demo supports market buys and simulated shorts.'
   }
   if (strategy.entryConditions.length === 0) return 'Add an explicit entry rule before starting the demo.'
-  const conditions = [...strategy.entryConditions, ...(strategy.exitConditions ?? [])]
+  if (strategy.oppositeSide && strategy.oppositeSide.entryConditions.length === 0) return 'Add an entry rule for the opposite direction before starting the demo.'
+  const conditions = strategyConditions(strategy)
   for (const condition of conditions) {
     const indicators = typeof condition.right === 'object' ? [condition.left, condition.right] : [condition.left]
     const invalid = indicators.some(indicator => !candleIndicators.has(indicator.type) ||
       (indicator.offset !== undefined && (!Number.isInteger(indicator.offset) || indicator.offset < 0 || indicator.offset > 100)) ||
-      Object.entries(indicator.parameters ?? {}).some(([key, value]) =>
-        ['period', 'fast', 'slow', 'signal', 'conversion', 'base', 'smoothK', 'smoothD'].includes(key) &&
-        (!Number.isInteger(value) || value < 1 || value > 500)))
+      parameterError(indicator))
     if (invalid || (typeof condition.right === 'string' && (!condition.right.trim() || !Number.isFinite(Number(condition.right))))) {
       return 'The demo requires candle-based indicators, valid lookback periods and numeric thresholds.'
     }
+  }
+  if ((strategy.timeframe === '1m' && usesVwap(conditions, undefined)) || usesVwap(conditions, '1m')) {
+    return 'VWAP restarts each UTC day and needs 1,440 one-minute candles, more than the paper demo can load. Use VWAP on 3m or longer.'
   }
   if ([...strategyLookbackByTimeframe(strategy).values()].some(candles => candles > 1000)) {
     return 'The paper demo can load 1,000 candles per timeframe. Use a shorter lookback or run a historical backtest.'
@@ -34,14 +43,15 @@ export function paperStrategyError(strategy: StrategyDSL): string | undefined {
     (filter.minVolatilityATR ?? 0) > (filter.maxVolatilityATR ?? Infinity) || (filter.volumeFilterMinSMA ?? 1) <= 0)
   if (invalidFilters) return 'Use ISO weekdays (Monday is 1), ordered ATR limits and a positive volume multiplier.'
   const scoreGates = strategy.logicGates?.filter(gate => gate.operator === 'WEIGHTED_SCORE') ?? []
-  if (scoreGates.some(({ threshold = 2 }) => !Number.isInteger(threshold) || threshold < 1 || threshold > strategy.entryConditions.length)) {
-    return 'Set the score threshold between 1 and the number of entry rules.'
+  const scoredRules = Math.min(...[strategy, strategy.oppositeSide].map(side => side?.entryConditions.filter(rule => !rule.required).length ?? Infinity))
+  if (scoreGates.some(({ threshold = 2 }) => !Number.isInteger(threshold) || threshold < 1 || threshold > scoredRules)) {
+    return 'Set the score threshold between 1 and the number of entry rules that earn points.'
   }
   const { quantityValue = 10, quantityType = 'PERCENT_OF_ACCOUNT', leverage = risk.leverage ?? 1 } = strategy.action
   if (quantityValue <= 0 || leverage < 1 || leverage > 125 ||
       (quantityType === 'PERCENT_OF_ACCOUNT' && quantityValue > 100) ||
       quantityType === 'KELLY_CRITERION' ||
-      (quantityType === 'VOLATILITY_RISK_PCT' && (quantityValue > 100 || !risk.stopLossPercentage))) {
+      (quantityType === 'VOLATILITY_RISK_PCT' && (quantityValue > 100 || !hasStopLoss(risk)))) {
     return 'Use positive position sizing, up to 100% of equity, and a stop loss for risk-based sizing.'
   }
   return simulationRiskError(strategy)

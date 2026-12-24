@@ -18,8 +18,8 @@ export async function readPaperMarket(
   const entries = await Promise.allSettled([...frames].map(async ([interval, warmup]) => {
     const boundary = latestCloseTime(interval, trade.timestamp)
     if (current[interval]?.at(-1)?.timestamp === boundary - intervalMs[interval] && current[interval]!.length >= warmup) return
-    const limit = String(Math.min(1_000, Math.max(60, warmup)))
-    const response = await fetch(endpoint + new URLSearchParams({ symbol, interval, limit }), { signal, cache: 'no-store' })
+    // Averages such as EMA settle over a long history, so load as much as signed-in accounts do.
+    const response = await fetch(endpoint + new URLSearchParams({ symbol, interval, limit: '1000' }), { signal, cache: 'no-store' })
     if (!response.ok) return
     const { candles } = await response.json() as { candles?: OHLCV[] }
     return candles ? [interval, candles] as const : undefined

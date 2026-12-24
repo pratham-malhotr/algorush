@@ -241,8 +241,10 @@ test('paper trading fills each staged exit with fresh venue prints and retains c
   const result = usePaperTradingStore.getState();
   assert.equal(result.positions.length, 0);
   assert.deepEqual(result.trades.map(fill => [fill.qty, fill.price, fill.marketTradeId]), [[3, 104, 4], [3, 106, 3], [4, 103, 2], [10, 100, 1]]);
-  closeTo(result.activeStrategies[0].realizedPnl!, 42);
-  closeTo(result.balance, 100_042);
+  const fees = 0.001 * (10 * 100 + 4 * 103 + 3 * 106 + 3 * 104);
+  closeTo(result.activeStrategies[0].realizedPnl!, 42 - fees);
+  closeTo(result.balance, 100_042 - fees);
+  closeTo(result.trades.reduce((total, { fee = 0 }) => total + fee, 0), fees);
 });
 
 test('the backward-compatible refresh hook requires a venue fill for active strategies', async t => {
