@@ -1,12 +1,19 @@
-import { authConfigured, getAuth } from '@/lib/server/auth'
+import { authConfigured, confirmationIsCurrent, discardUnconfirmedAccount, getAuth } from '@/lib/server/auth'
 import { readJson } from '@/lib/server/body'
+import { emailConfigured, reserveEmail } from '@/lib/server/email'
 import { clientAddress, consume, limited, limits, tooMany } from '@/lib/server/rateLimit'
 
 const unavailable = () => Response.json({ error: 'Accounts are not configured.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } })
 
 export async function GET(request: Request) {
   if (!authConfigured()) return unavailable()
-  return await limited(request, limits.market) ?? getAuth().handler(request)
+  const denied = await limited(request, limits.market)
+  if (denied) return denied
+  const url = new URL(request.url)
+  if (/\/verify-email\/*$/.test(url.pathname) && !await confirmationIsCurrent(url)) {
+    return new Response(null, { status: 302, headers: { Location: '/login?confirmed=expired', 'Cache-Control': 'no-store' } })
+  }
+  return getAuth().handler(request)
 }
 
 export async function POST(request: Request) {
@@ -15,7 +22,8 @@ export async function POST(request: Request) {
   if (denied) return denied
   // The body is read once and only that copy is forwarded, so the limiter and the handler always see the same email.
   const body = await readJson(request, 16_384)
-  if (/\/sign-(?:in|up)\/email\/*$/.test(new URL(request.url).pathname) && typeof body?.email !== 'string') {
+  const path = new URL(request.url).pathname.replace(/\/+$/, '')
+  if (/\/sign-(?:in|up)\/email$/.test(path) && typeof body?.email !== 'string') {
     return Response.json({ error: 'Send a JSON body with an email and password.' }, { status: 400, headers: { 'Cache-Control': 'no-store' } })
   }
   if (typeof body?.email === 'string') {
@@ -26,6 +34,11 @@ export async function POST(request: Request) {
       const { allowed, retryAfter } = await consume(rule, subject)
       if (!allowed) return tooMany(retryAfter)
     }
+  }
+  if (emailConfigured() && /\/(?:sign-up\/email|request-password-reset|send-verification-email)$/.test(path)) {
+    const refused = await reserveEmail(request)
+    if (refused) return refused
+    if (path.endsWith('/sign-up/email') && typeof body?.email === 'string') await discardUnconfirmedAccount(body.email.trim().toLowerCase())
   }
   const headers = new Headers(request.headers)
   headers.set('content-type', 'application/json')

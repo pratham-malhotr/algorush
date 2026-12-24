@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { after } from 'next/server'
 import { betterAuth } from 'better-auth'
 import { audit, databaseConfigured, getPool } from './db'
@@ -19,6 +20,29 @@ function inBackground(work: Promise<unknown>) {
   }
 }
 
+const proofFor = (userId: string) => createHmac('sha256', process.env.BETTER_AUTH_SECRET!).update('confirm-email:' + userId).digest('base64url')
+
+/**
+ * Removes a sign-up that was never confirmed, so a new one for the same address starts over with its own password.
+ * Otherwise a stranger could sign up first and wait for the real owner to confirm the stranger's password.
+ */
+export async function discardUnconfirmedAccount(email: string) {
+  if (emailConfigured()) await getPool().query('DELETE FROM "user" WHERE email = $1 AND NOT "emailVerified"', [email])
+}
+
+/** A confirmation link belongs to one sign-up. Links from a replaced sign-up stop working. */
+export async function confirmationIsCurrent(url: URL) {
+  try {
+    const claims = JSON.parse(Buffer.from(url.searchParams.get('token')!.split('.')[1], 'base64url').toString('utf8'))
+    const { rows: [user] } = await getPool().query<{ id: string }>('SELECT id FROM "user" WHERE email = $1', [String(claims.email).toLowerCase()])
+    const given = Buffer.from(url.searchParams.get('proof') ?? '')
+    const expected = Buffer.from(user ? proofFor(user.id) : '')
+    return expected.length > 0 && given.length === expected.length && timingSafeEqual(given, expected)
+  } catch {
+    return false
+  }
+}
+
 export function createAuth() {
   return betterAuth({
     appName: 'AlgoRush',
@@ -32,15 +56,31 @@ export function createAuth() {
       // Without email an address cannot be proven, so production sign-up stays closed until it is configured.
       disableSignUp: production() && !emailConfigured(),
       requireEmailVerification: production() || emailConfigured(),
+      resetPasswordTokenExpiresIn: 30 * 60,
+      revokeSessionsOnPasswordReset: true,
+      sendResetPassword: async ({ user, token }) => {
+        await sendEmail({
+          to: user.email, subject: 'Reset your AlgoText password', action: 'Choose a new password',
+          url: `${process.env.BETTER_AUTH_URL}/reset-password#${token}`, // After the #, so it never reaches server logs.
+          intro: 'Someone asked to reset the password of your AlgoText account.',
+          note: 'The link works for 30 minutes and only once. If this was not you, ignore this email and your password stays the same.',
+        })
+      },
+      // Opening the emailed link proves the address as well.
+      onPasswordReset: async ({ user }) => {
+        await getPool().query('UPDATE "user" SET "emailVerified" = true WHERE id = $1', [user.id])
+        await audit(getPool(), user.id, 'password.reset')
+      },
     },
     emailVerification: {
       sendOnSignUp: true,
-      sendOnSignIn: true, // Signing in before confirming sends a fresh link.
-      autoSignInAfterVerification: true,
+      // Whoever confirms still has to know the password, so a link alone never opens an account.
+      autoSignInAfterVerification: false,
       expiresIn: 60 * 60,
       sendVerificationEmail: async ({ user, url }) => {
         await sendEmail({
-          to: user.email, subject: 'Confirm your AlgoText email', action: 'Confirm email', url,
+          to: user.email, subject: 'Confirm your AlgoText email', action: 'Confirm email',
+          url: `${url}&proof=${proofFor(user.id)}`,
           intro: 'Confirm this email address to finish creating your AlgoText account.',
           note: 'The link works for one hour. If you did not sign up, ignore this email and no account will be opened.',
         })

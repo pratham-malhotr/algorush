@@ -31,6 +31,7 @@ async function admin(sql: string) {
 
 before(async () => {
   process.env.EXCHANGE_KEY_SECRET = secret
+  process.env.TRUSTED_PROXY_HOPS = '1'
   if (!server) return
   await admin(`CREATE DATABASE ${name}`)
   const url = new URL(server)
@@ -206,7 +207,7 @@ test('confirmation email opens the account, and the runs API needs a signed-in u
   t.mock.method(nodemailer, 'createTransport', () => ({ close() {}, sendMail: async (message: typeof sent[number]) => { sent.push(message) } }))
   Object.assign(process.env, { SMTP_USER: 'sender@example.test', SMTP_PASSWORD: 'app password' })
   t.after(() => { delete process.env.SMTP_USER; delete process.env.SMTP_PASSWORD })
-  const account = { name: 'Grace', email: 'grace@example.test', password: 'correct horse battery', callbackURL: '/dashboard' }
+  const account = { name: 'Grace', email: 'grace@example.test', password: 'correct horse battery', callbackURL: '/login?confirmed=1' }
   const signUp = () => authPost(call('/api/auth/sign-up/email', 'POST', account))
 
   const created = await signUp()
@@ -216,16 +217,20 @@ test('confirmation email opens the account, and the runs API needs a signed-in u
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.deepEqual(sent.map(({ to, from }) => [to.address, from.address]), [['grace@example.test', 'sender@example.test']])
 
-  const again = await signUp()
-  assert.equal(again.status, 200, 'an address that already has an account gets the same answer')
   const signIn = () => authPost(call('/api/auth/sign-in/email', 'POST', { email: account.email, password: account.password }))
   assert.equal((await signIn()).status, 403)
 
   const link = new URL(sent[0].text.match(/http\S+/)![0])
   const confirmed = await authGet(new Request(link))
   assert.equal(confirmed.status, 302)
-  assert.equal(confirmed.headers.get('location'), '/dashboard')
-  const cookie = confirmed.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
+  assert.equal(confirmed.headers.get('location'), '/login?confirmed=1')
+  assert.equal(confirmed.headers.getSetCookie().filter(value => value.includes('session_token=') && !value.includes('session_token=;')).length, 0, 'the link alone signs nobody in')
+  const again = await signUp()
+  assert.equal(again.status, 200, 'an address that already has an account gets the same answer')
+  assert.equal((await getPool().query('SELECT 1 FROM "user" WHERE email = $1 AND "emailVerified"', [account.email])).rowCount, 1, 'a confirmed account is never replaced')
+  const signedIn = await signIn()
+  assert.equal(signedIn.status, 200)
+  const cookie = signedIn.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
   const { rows: [{ id: userId }] } = await getPool().query('SELECT id FROM "user" WHERE email = $1', [account.email])
 
   const exchange = new FakeExchange().install(t)
@@ -261,4 +266,63 @@ test('one address cannot be flooded with confirmation emails', { skip }, async t
   t.after(() => { delete process.env.SMTP_USER; delete process.env.SMTP_PASSWORD })
   const answers = await Promise.all(Array.from({ length: 6 }, () => sendEmail(message)))
   assert.deepEqual([answers.filter(Boolean).length, sent], [3, 3])
+})
+
+/** Connects a fake mail account and collects what would be sent. */
+function mailbox(t: import('node:test').TestContext) {
+  const sent: { to: string; link: string }[] = []
+  t.mock.method(nodemailer, 'createTransport', () => ({ close() {}, sendMail: async (message: { to: { address: string }; text: string }) => { sent.push({ to: message.to.address, link: message.text.match(/http\S+/)![0] }) } }))
+  Object.assign(process.env, { SMTP_USER: `mailbox-${randomUUID()}@example.test`, SMTP_PASSWORD: 'x' })
+  t.after(() => { delete process.env.SMTP_USER; delete process.env.SMTP_PASSWORD })
+  return { sent, settle: () => new Promise(resolve => setTimeout(resolve, 50)) }
+}
+/** Each request comes from its own address, so the per-caller limits stay out of these tests. */
+let visitor = 0
+const post = (path: string, body: object) => authPost(call('/api/auth/' + path, 'POST', body, { 'x-forwarded-for': `198.51.100.${++visitor}` }))
+
+test('a stranger who signs up with someone else\'s address never gets the account', { skip }, async t => {
+  const { sent, settle } = mailbox(t)
+  const email = 'heidi@example.test'
+  const signUp = (password: string) => post('sign-up/email', { name: 'H', email, password, callbackURL: '/login?confirmed=1' })
+  const signIn = async (password: string) => (await post('sign-in/email', { email, password })).status
+  await signUp('stranger password 1')
+  await signUp('owner password 123')
+  await settle()
+  const open = async (link: string) => (await authGet(new Request(link))).headers.get('location')
+  assert.equal(await open(sent[0].link), '/login?confirmed=expired', 'the replaced sign-up cannot be confirmed')
+  const tampered = new URL(sent[1].link)
+  tampered.searchParams.delete('proof')
+  assert.equal(await open(tampered.href), '/login?confirmed=expired')
+  assert.equal(await open(sent[1].link), '/login?confirmed=1')
+  assert.deepEqual([await signIn('stranger password 1'), await signIn('owner password 123')], [401, 200])
+})
+
+test('a password reset works once, ends every session and proves the address', { skip }, async t => {
+  const { sent, settle } = mailbox(t)
+  const email = 'ivan@example.test'
+  await post('sign-up/email', { name: 'I', email, password: 'stranger password 1', callbackURL: '/' })
+  await settle()
+  await authGet(new Request(sent[0].link)) // The owner confirms a sign-up that a stranger started.
+  const stranger = await post('sign-in/email', { email, password: 'stranger password 1' })
+  assert.equal(stranger.status, 200)
+  assert.equal((await post('request-password-reset', { email })).status, 200)
+  assert.equal((await post('request-password-reset', { email: 'nobody@example.test' })).status, 200, 'unknown addresses get the same answer')
+  await settle()
+  assert.deepEqual(sent.map(({ to }) => to), [email, email])
+  const token = new URL(sent[1].link).hash.slice(1)
+  assert.equal((await post('reset-password', { token, newPassword: 'short' })).status, 400)
+  assert.equal((await post('reset-password', { token, newPassword: 'owner password 123' })).status, 200)
+  assert.equal((await post('reset-password', { token, newPassword: 'another password 1' })).status, 400, 'the link works once')
+  assert.equal((await getPool().query('SELECT 1 FROM session s JOIN "user" u ON u.id = s."userId" WHERE u.email = $1', [email])).rowCount, 0)
+  assert.equal((await post('sign-in/email', { email, password: 'stranger password 1' })).status, 401)
+  assert.equal((await post('sign-in/email', { email, password: 'owner password 123' })).status, 200)
+})
+
+test('one caller cannot use up the site\'s daily emails', async () => {
+  const { reserveEmail } = await import('../src/lib/server/email')
+  const from = (address: string) => reserveEmail(new Request('http://localhost', { headers: { 'x-forwarded-for': address } }))
+  const answers = []
+  for (let i = 0; i < 12; i++) answers.push((await from('203.0.113.7'))?.status)
+  assert.deepEqual(answers.slice(9), [undefined, 429, 429])
+  assert.equal(await from('203.0.113.8'), undefined, 'others can still sign up')
 })

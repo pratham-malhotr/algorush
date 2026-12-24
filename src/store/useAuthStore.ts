@@ -30,6 +30,8 @@ interface AuthState {
   signIn: (email: string, password: string) => Promise<void>
   /** Resolves to true when the address has to be confirmed before signing in. */
   signUp: (name: string, email: string, password: string) => Promise<boolean>
+  requestPasswordReset: (email: string) => Promise<void>
+  resetPassword: (token: string, newPassword: string) => Promise<void>
   signOut: () => Promise<void>
 }
 
@@ -39,7 +41,7 @@ async function authRequest(action: string, body: object) {
   })
   const data = await response.json().catch(() => null)
   if (response.ok) return data
-  if (data?.code === 'EMAIL_NOT_VERIFIED') throw new Error('Confirm your email first. Use the newest link in your inbox, and check spam too.')
+  if (data?.code === 'EMAIL_NOT_VERIFIED') throw new Error('Confirm your email first. If the link has expired, sign up again to get a new one.')
   throw new Error(data?.message ?? data?.error ?? 'The account service is unavailable. Try again shortly.')
 }
 
@@ -66,16 +68,19 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   },
 
   signIn: async (email, password) => {
-    await authRequest('sign-in/email', { email, password, callbackURL: '/dashboard' })
+    await authRequest('sign-in/email', { email, password })
     await get().refresh()
   },
 
   signUp: async (name, email, password) => {
-    const answer = await authRequest('sign-up/email', { name, email, password, callbackURL: '/dashboard' })
+    const answer = await authRequest('sign-up/email', { name, email, password, callbackURL: '/login?confirmed=1' })
     if (!answer?.token) return true
     await get().refresh()
     return false
   },
+
+  requestPasswordReset: async email => { await authRequest('request-password-reset', { email }) },
+  resetPassword: async (token, newPassword) => { await authRequest('reset-password', { token, newPassword }) },
 
   signOut: async () => {
     await authRequest('sign-out', {})

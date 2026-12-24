@@ -1,5 +1,5 @@
 import nodemailer, { type Transporter } from 'nodemailer'
-import { consume } from './rateLimit'
+import { clientAddress, consume, tooMany } from './rateLimit'
 
 const minute = 60_000
 const day = 24 * 60 * minute
@@ -32,14 +32,25 @@ function transport() {
 
 const escape = (value: string) => value.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`)
 
+/**
+ * Counts one account email against the caller and then the whole site, before anything is created.
+ * The caller's own limit comes first, so one person cannot use up everyone's emails.
+ */
+export async function reserveEmail(request: Request): Promise<Response | undefined> {
+  const caller = clientAddress(request)
+  // Without a trusted address every visitor looks the same, so the limit has to fit all of them.
+  const own = await consume({ name: 'email-caller', limit: caller === 'unknown' ? 100 : 10, windowMs: day }, caller)
+  if (!own.allowed) return tooMany(own.retryAfter, 'Too many account emails were requested from your network today. Try again tomorrow.')
+  const total = await consume(totalLimit, 'all')
+  if (total.allowed) return
+  console.error('The daily email limit was reached. Sign-ups and password resets are refused until it renews.')
+  return tooMany(total.retryAfter, 'We cannot send more emails today. Please try again tomorrow.')
+}
+
 /** Sends one message. Problems are logged without the address or the link, and never shown to the person signing up. */
 export async function sendEmail({ to, subject, intro, action, url, note }: { to: string; subject: string; intro: string; action: string; url: string; note: string }) {
   if (!emailConfigured()) return false
   for (const rule of recipientLimits) if (!(await consume(rule, to.toLowerCase())).allowed) return false
-  if (!(await consume(totalLimit, 'all')).allowed) {
-    console.error('The daily email limit was reached, so an account email was not sent.')
-    return false
-  }
   try {
     await transport().sendMail({
       from: { name: 'AlgoText', address: process.env.EMAIL_FROM || process.env.SMTP_USER! }, to: { name: '', address: to }, subject,

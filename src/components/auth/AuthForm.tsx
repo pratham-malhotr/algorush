@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useAuthStore } from "@/store/useAuthStore"
 
-export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
+export function AuthForm({ mode, notice }: { mode: 'login' | 'signup'; notice?: string }) {
   const router = useRouter()
   const { user, signIn, signUp, signOut } = useAuthStore()
   const [busy, setBusy] = React.useState(false)
@@ -73,11 +73,13 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
               <p className="mb-8 text-[15px] text-text-secondary">
                 {creating ? 'Save your strategies and use them on any device.' : 'Welcome back. Enter your details to continue.'}
               </p>
+              {notice && <p role="status" className="mb-4 text-[13px] text-text-secondary">{notice}</p>}
               <div className="flex flex-col gap-4">
                 {creating && <Input name="name" aria-label="Name" placeholder="Name" autoComplete="name" required maxLength={80} className="h-12" />}
                 <Input name="email" type="email" aria-label="Email" placeholder="Email" autoComplete="email" required maxLength={254} className="h-12" />
                 <Input name="password" type="password" aria-label="Password" required minLength={creating ? 12 : 1} maxLength={128} className="h-12"
                   placeholder={creating ? 'Password (at least 12 characters)' : 'Password'} autoComplete={creating ? 'new-password' : 'current-password'} />
+                {!creating && <Link href="/forgot-password" className="self-end text-[13px] font-semibold text-text-secondary hover:text-text-primary transition-colors">Forgot password?</Link>}
                 {error && <p role="alert" className="text-[13px] text-accent-red">{error}</p>}
               </div>
               <div className="mt-8 flex items-center justify-between">
