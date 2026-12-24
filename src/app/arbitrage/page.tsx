@@ -216,7 +216,7 @@ export default function ArbitrageRadarPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <button
             onClick={() => setIsConnectModalOpen(true)}
             className="flex items-center gap-2 rounded-xl bg-bg-elevated px-3 py-1.5 text-xs font-semibold text-text-primary hover:bg-accent-blue/10 hover:text-accent-blue border border-bg-border transition-all shadow-sm"
@@ -254,7 +254,7 @@ export default function ArbitrageRadarPage() {
               </span>
             </div>
             <p className="text-text-secondary text-sm max-w-3xl leading-relaxed">
-              Detecting real sub-second price differences across <strong className="text-text-primary">Binance</strong>, <strong className="text-text-primary">Bybit</strong>, <strong className="text-text-primary">KuCoin</strong>, <strong className="text-text-primary">Gate.io</strong>, <strong className="text-text-primary">OKX</strong>, and <strong className="text-text-primary">Kraken</strong> for all <strong className="text-text-primary">105 market cryptocurrencies</strong>. Complete tracking of exchange order books, taker fees, pre-funded inventory, VWAP slippage, and execution history.
+              Comparing live prices across <strong className="text-text-primary">Binance</strong>, <strong className="text-text-primary">Bybit</strong>, <strong className="text-text-primary">KuCoin</strong>, <strong className="text-text-primary">Gate.io</strong>, <strong className="text-text-primary">OKX</strong>, and <strong className="text-text-primary">Kraken</strong> for all <strong className="text-text-primary">105 market cryptocurrencies</strong>. Complete tracking of exchange order books, taker fees, pre-funded inventory, VWAP slippage, and execution history.
             </p>
           </div>
 

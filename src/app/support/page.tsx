@@ -5,11 +5,11 @@ import { Search, Book, MessageCircle, FileText, ChevronDown, CheckCircle2, Mail,
 import { BackButton } from "@/components/ui/BackButton"
 
 const FAQS = [
-  { q: "Do you have access to my crypto?", a: "No. AlgoText is 100% non-custodial. We execute trades via smart contracts authorized by your self-hosted wallet (like MetaMask). You can revoke access at any time." },
-  { q: "How much does it cost?", a: "We offer simple, transparent subscription plans ($0 Free / $29 Pro / $99 Enterprise) with $0 trading volume fees. You keep 100% of your strategy profits." },
-  { q: "Can I use AlgoText if I don't know how to code?", a: "Yes! That is exactly what we built it for. You just type your strategy in plain English, and our AI compiler handles all the complex logic, node generation, and execution." },
-  { q: "What exchanges are supported?", a: "Currently, we route liquidity through major decentralized exchanges (DEXs) like Uniswap, Curve, and 1inch on Ethereum, Arbitrum, and Polygon." },
-  { q: "Is backtesting accurate?", a: "We use ultra-high resolution historical tick data to simulate slippage and fees, making our backtesting environment extremely close to live market conditions." },
+  { q: "Do you have access to my crypto?", a: "No. There is nothing to deposit, and connecting an exchange only reads your balance. Never create a key with withdrawal permission." },
+  { q: "How much does it cost?", a: "AlgoText is free to use today. Paid plans will open together with live trading, and the prices on the pricing page are planned ones." },
+  { q: "Can I use AlgoText if I don't know how to code?", a: "Yes. Describe your strategy in plain language and check the rules we build from it before you run them." },
+  { q: "What exchanges are supported?", a: "Strategies use Binance Spot prices and can trade on Binance Spot Testnet. You can also connect accounts on 10 exchanges to see your balance." },
+  { q: "Is backtesting accurate?", a: "Backtests use real closed Binance candles with fees and slippage. They cannot see every trade inside a candle, and past results do not predict future ones." },
 ]
 
 export default function SupportPage() {
@@ -23,7 +23,7 @@ export default function SupportPage() {
         <BackButton />
         <div className="flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-700 shadow-sm">
           <CheckCircle2 className="h-4 w-4" />
-          All Systems Operational
+          Help Center
         </div>
       </div>
 
@@ -60,8 +60,8 @@ export default function SupportPage() {
             <div className="mb-6 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-100 group-hover:bg-emerald-600 transition-colors">
               <FileText className="h-7 w-7 text-emerald-600 group-hover:text-white transition-colors" />
             </div>
-            <h3 className="mb-2 text-xl font-bold text-gray-900">API Documentation</h3>
-            <p className="text-gray-600 mb-6 leading-relaxed">Detailed references for our REST API, Webhooks, and Python SDK.</p>
+            <h3 className="mb-2 text-xl font-bold text-gray-900">Documentation</h3>
+            <p className="text-gray-600 mb-6 leading-relaxed">How strategies, backtests, paper trading and the testnet work.</p>
             <div className="text-emerald-600 font-semibold text-sm flex items-center gap-1 group-hover:translate-x-1 transition-transform">
               View API Docs <ExternalLink className="h-4 w-4" />
             </div>
@@ -72,7 +72,7 @@ export default function SupportPage() {
               <Mail className="h-7 w-7 text-amber-600 group-hover:text-white transition-colors" />
             </div>
             <h3 className="mb-2 text-xl font-bold text-gray-900">Email Support</h3>
-            <p className="text-gray-600 mb-6 leading-relaxed">Have a billing issue or need enterprise-grade assistance? Send us a ticket.</p>
+            <p className="text-gray-600 mb-6 leading-relaxed">Have a question or found a problem? Send us an email.</p>
             <div className="text-amber-600 font-semibold text-sm flex items-center gap-1 group-hover:translate-x-1 transition-transform">
               Contact Us <ExternalLink className="h-4 w-4" />
             </div>
@@ -83,7 +83,7 @@ export default function SupportPage() {
               <MessageCircle className="h-7 w-7 text-purple-600 group-hover:text-white transition-colors" />
             </div>
             <h3 className="mb-2 text-xl font-bold text-gray-900">Community Discord</h3>
-            <p className="text-gray-600 mb-6 leading-relaxed">Join thousands of quants sharing strategies and helping each other out.</p>
+            <p className="text-gray-600 mb-6 leading-relaxed">A community space is planned. It is not open yet.</p>
             <div className="text-purple-600 font-semibold text-sm flex items-center gap-1 group-hover:translate-x-1 transition-transform">
               Join Discord <ExternalLink className="h-4 w-4" />
             </div>

@@ -192,7 +192,7 @@ export function OrderBookLadderModal({ arb, isOpen, onClose }: OrderBookLadderMo
         <div className="flex items-center justify-between border-t border-bg-border bg-bg-base px-6 py-4">
           <div className="flex items-center gap-2 text-[12px] text-text-tertiary">
             <ShieldCheck className="h-4 w-4 text-accent-green" />
-            <span>Sub-Second Execution • Zero Frontrunning Guarantee</span>
+            <span>Simulation only. No orders are sent.</span>
           </div>
 
           <div className="flex items-center gap-3">

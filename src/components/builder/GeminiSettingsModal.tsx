@@ -253,7 +253,7 @@ export function GeminiSettingsModal() {
                 </span>
               </h2>
               <p className="text-xs text-text-secondary">
-                Select your high-speed neural engine and API keys for sub-second quant generation.
+                Choose the AI model that reads unusual wording, or add your own key.
               </p>
             </div>
           </div>

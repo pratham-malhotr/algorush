@@ -240,7 +240,7 @@ export function ExchangeConnectModal() {
             <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-tertiary" />
             <input 
               type="text" 
-              placeholder="Search 60+ exchanges..."
+              placeholder="Search exchanges..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="h-8 w-full rounded-xl border border-bg-border bg-bg-surface pl-8 pr-8 text-[12px] text-text-primary placeholder:text-text-tertiary outline-none focus:border-accent-blue transition-all"

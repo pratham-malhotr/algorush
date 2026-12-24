@@ -7,67 +7,51 @@ import { Bot, Activity, TrendingDown, TrendingUp, ShoppingCart, ShieldAlert, Mes
 // Array of Ultra Advanced Algorithmic Strategies
 const STRATEGIES = [
   {
-    text: "Sweep 4H Order Block -> TWAP buy. Hedge if funding > 0.01%. Take profit at 2 VWAP standard deviations. Set ATR trailing stop.",
+    text: "BTC 4h: go long and short with Supertrend. Stop 3 ATR. Risk 1% per trade. Pause after a 3% daily loss.",
     nodes: [
-      { id: 1, x: 500, y: 40, icon: Crosshair, color: "blue", title: "Liquidity Sweep", desc: "4H Order Block", params: ["Source: Book", "Lookback: 24h"] },
-      { id: 2, x: 500, y: 160, icon: Activity, color: "amber", title: "Filter", desc: "RSI Divergence", params: ["RSI < 30", "Timeframe: 15m"] },
-      { id: 3, x: 500, y: 280, icon: Zap, color: "green", title: "Execution", desc: "TWAP Buy", params: ["Size: 2 BTC", "Duration: 2h"] },
-      { id: 4, x: 500, y: 400, icon: ShieldAlert, color: "red", title: "Risk Engine", desc: "Trailing ATR Stop", params: ["Multiplier: 1.5x", "Dynamic"] },
-      { id: 5, x: 500, y: 520, icon: ShieldAlert, color: "red", title: "Global Risk", desc: "Max Drawdown", params: ["Limit: 3%", "Killswitch"] },
-      { id: 6, x: 200, y: 280, icon: BarChart2, color: "amber", title: "Condition", desc: "Funding > 0.01%", params: ["Exchange: Binance", "Premium"] },
-      { id: 7, x: 200, y: 400, icon: Briefcase, color: "purple", title: "Execution", desc: "Hedge Position", params: ["Short ETH", "Beta Weight"] },
-      { id: 8, x: 200, y: 520, icon: MessageSquare, color: "blue", title: "Notification", desc: "Webhook Alert", params: ["Discord", "Priority: High"] },
-      { id: 9, x: 800, y: 280, icon: TrendingUp, color: "amber", title: "Mean Reversion", desc: "Price > VWAP", params: ["Bands: 2 StdDev", "Anchored"] },
-      { id: 10, x: 800, y: 400, icon: PieChart, color: "green", title: "Take Profit 1", desc: "Scale Out", params: ["Sell 50%", "Limit Order"] },
-      { id: 11, x: 800, y: 520, icon: DollarSign, color: "green", title: "Take Profit 2", desc: "Close Position", params: ["Sell 50%", "Market"] }
+      { id: 1, x: 500, y: 40, icon: Activity, color: "blue", title: "Market", desc: "BTC/USDT 4h", params: ["Closed candles", "Binance Spot"] },
+      { id: 2, x: 500, y: 160, icon: TrendingUp, color: "amber", title: "Trend", desc: "Supertrend Flip", params: ["Period: 20", "Multiplier: 4"] },
+      { id: 3, x: 500, y: 280, icon: ShoppingCart, color: "green", title: "Entry", desc: "Open Position", params: ["Risk: 1%", "Market order"] },
+      { id: 4, x: 500, y: 400, icon: ShieldAlert, color: "red", title: "Risk", desc: "ATR Stop", params: ["Distance: 3 ATR", "Fixed at entry"] },
+      { id: 5, x: 500, y: 520, icon: ShieldAlert, color: "red", title: "Daily Limit", desc: "Pause Entries", params: ["Loss: 3%", "Resets: UTC"] },
+      { id: 6, x: 200, y: 280, icon: TrendingUp, color: "amber", title: "Long Rule", desc: "Close > Line", params: ["Crosses above", "4h"] },
+      { id: 7, x: 200, y: 400, icon: Zap, color: "green", title: "Long", desc: "Buy", params: ["One position", "1x"] },
+      { id: 8, x: 200, y: 520, icon: Crosshair, color: "purple", title: "Long Exit", desc: "Close < Line", params: ["Or reverse", "4h"] },
+      { id: 9, x: 800, y: 280, icon: TrendingDown, color: "amber", title: "Short Rule", desc: "Close < Line", params: ["Crosses below", "4h"] },
+      { id: 10, x: 800, y: 400, icon: Zap, color: "red", title: "Short", desc: "Sell", params: ["One position", "1x"] },
+      { id: 11, x: 800, y: 520, icon: Crosshair, color: "purple", title: "Short Exit", desc: "Close > Line", params: ["Or reverse", "4h"] }
     ]
   },
   {
-    text: "ETH Smart Contract interaction: Monitor Uniswap V3 ETH/USDC pool. If APY > 12%, mint concentrated liquidity position. Auto-rebalance if IL > 2%.",
+    text: "Buy ETH 15m when RSI crosses above 30 while the 4h trend is up and volume is 1.5x average. Target 3R. Weekdays only.",
     nodes: [
-      { id: 1, x: 500, y: 40, icon: Activity, color: "blue", title: "Smart Contract", desc: "Uniswap V3 Pool", params: ["ETH/USDC", "0.3% Fee"] },
-      { id: 2, x: 500, y: 160, icon: TrendingUp, color: "amber", title: "Yield Check", desc: "APY Monitor", params: ["APY > 12%", "TVL > $10M"] },
-      { id: 3, x: 500, y: 280, icon: Zap, color: "green", title: "Mint Position", desc: "Concentrated Liq", params: ["Range: ±5%", "Auto-comp"] },
-      { id: 4, x: 500, y: 400, icon: ShieldAlert, color: "red", title: "Impermanent Loss", desc: "IL Monitor", params: ["IL > 2%", "Rebalance"] },
-      { id: 5, x: 500, y: 520, icon: MessageSquare, color: "purple", title: "Telegram", desc: "Yield Report", params: ["Daily", "Stats"] },
-      { id: 6, x: 200, y: 280, icon: BarChart2, color: "amber", title: "Condition", desc: "Volatility < 50%", params: ["Source: VIX", "Stable"] },
-      { id: 7, x: 200, y: 400, icon: Briefcase, color: "purple", title: "Flash Loan", desc: "Arbitrage Route", params: ["Aave", "Max Size"] },
-      { id: 8, x: 200, y: 520, icon: ShieldAlert, color: "red", title: "Slippage", desc: "Revert TX", params: ["Max: 0.5%", "Hard"] },
-      { id: 9, x: 800, y: 280, icon: Activity, color: "amber", title: "Condition", desc: "ETH/BTC Ratio", params: ["Trend: UP", "> 0.05"] },
-      { id: 10, x: 800, y: 400, icon: Zap, color: "green", title: "Unstake", desc: "Cooldown Check", params: ["0 Days", "Instant"] },
-      { id: 11, x: 800, y: 520, icon: ShoppingCart, color: "green", title: "Bridge", desc: "Target L2", params: ["Arbitrum", "Hop"] }
+      { id: 1, x: 500, y: 40, icon: Activity, color: "blue", title: "Market", desc: "ETH/USDT 15m", params: ["Closed candles", "Binance Spot"] },
+      { id: 2, x: 500, y: 160, icon: BarChart2, color: "amber", title: "Trigger", desc: "RSI Crosses 30", params: ["Period: 14", "15m"] },
+      { id: 3, x: 500, y: 280, icon: ShoppingCart, color: "green", title: "Entry", desc: "Buy", params: ["10% of account", "Market order"] },
+      { id: 4, x: 500, y: 400, icon: ShieldAlert, color: "red", title: "Risk", desc: "ATR Stop", params: ["Distance: 2 ATR", "Fixed at entry"] },
+      { id: 5, x: 500, y: 520, icon: DollarSign, color: "green", title: "Target", desc: "Take Profit", params: ["Reward: 3R", "Close all"] },
+      { id: 6, x: 200, y: 280, icon: TrendingUp, color: "amber", title: "Trend", desc: "EMA 50 > 200", params: ["Timeframe: 4h", "Required"] },
+      { id: 7, x: 200, y: 400, icon: BarChart2, color: "purple", title: "Volume", desc: "Above Average", params: ["1.5x", "20 candles"] },
+      { id: 8, x: 200, y: 520, icon: PieChart, color: "blue", title: "Filter", desc: "Weekdays", params: ["Mon to Fri", "UTC"] },
+      { id: 9, x: 800, y: 280, icon: Sparkles, color: "amber", title: "Check", desc: "Backtest", params: ["Real candles", "0.1% fee"] },
+      { id: 10, x: 800, y: 400, icon: Briefcase, color: "purple", title: "Paper", desc: "Live Prices", params: ["$100K balance", "Simulated"] },
+      { id: 11, x: 800, y: 520, icon: MessageSquare, color: "blue", title: "Review", desc: "Dashboard", params: ["Every trade", "Emergency stop"] }
     ]
   },
   {
-    text: "BTC Breakout Play: If Volume spikes > 300% and Sentiment is Bullish, execute Market order. Trail stop by 2%. Scale out 50% at 1R.",
+    text: "SOL 1h breakout after a Bollinger squeeze. Sell half at 4%, move the stop to break-even and trail the rest by 3%.",
     nodes: [
-      { id: 1, x: 500, y: 40, icon: BarChart2, color: "blue", title: "Volume Event", desc: "Spike Detected", params: ["Ticker: BTC", "Now"] },
-      { id: 2, x: 500, y: 160, icon: TrendingUp, color: "amber", title: "Gap Scan", desc: "Pre-market Gap", params: ["Gap > +3%", "High Vol"] },
-      { id: 3, x: 500, y: 280, icon: ShoppingCart, color: "green", title: "Execution", desc: "Market On Open", params: ["Buy 100", "Route: IEX"] },
-      { id: 4, x: 500, y: 400, icon: ShieldAlert, color: "red", title: "Risk Engine", desc: "Trailing Stop", params: ["Offset: $2.00", "Hard"] },
-      { id: 5, x: 500, y: 520, icon: MessageSquare, color: "blue", title: "SMS Alert", desc: "P&L Update", params: ["To: Admin", "Filled"] },
-      { id: 6, x: 200, y: 280, icon: Activity, color: "amber", title: "Sentiment", desc: "Twitter/X Feed", params: ["Score: Bullish", "NLP"] },
-      { id: 7, x: 200, y: 400, icon: Zap, color: "purple", title: "Options", desc: "Buy Call", params: ["Strike: +5%", "OTM"] },
-      { id: 8, x: 200, y: 520, icon: ShieldAlert, color: "red", title: "Theta Guard", desc: "Time Stop", params: ["Hold: 3 Days", "Sell"] },
-      { id: 9, x: 800, y: 280, icon: Crosshair, color: "amber", title: "Sector Check", desc: "EV Industry", params: ["Up > 1%", "QQQ"] },
-      { id: 10, x: 800, y: 400, icon: PieChart, color: "green", title: "Take Profit", desc: "Scale Out", params: ["Sell 50%", "At +1R"] },
-      { id: 11, x: 800, y: 520, icon: DollarSign, color: "green", title: "Runner", desc: "Let Ride", params: ["Hold 50%", "Trailing"] }
-    ]
-  },
-  {
-    text: "ETH Volatility Crush: Short perpetual futures before network upgrade. If IV Rank > 80, open position. Close at 50% max profit or post-event.",
-    nodes: [
-      { id: 1, x: 500, y: 40, icon: Crosshair, color: "blue", title: "Network Event", desc: "Upgrade Stream", params: ["Ticker: ETH", "Sept 12"] },
-      { id: 2, x: 500, y: 160, icon: Activity, color: "amber", title: "Volatility", desc: "IV Rank", params: ["IVR > 80", "Premium"] },
-      { id: 3, x: 500, y: 280, icon: Briefcase, color: "green", title: "Execution", desc: "Sell Iron Condor", params: ["45 DTE", "16 Delta"] },
-      { id: 4, x: 500, y: 400, icon: ShieldAlert, color: "red", title: "Max Loss", desc: "Auto-Stop", params: ["200% Credit", "BTC"] },
-      { id: 5, x: 500, y: 520, icon: MessageSquare, color: "purple", title: "Email Report", desc: "Daily Summary", params: ["EOD", "Greeks"] },
-      { id: 6, x: 200, y: 280, icon: TrendingDown, color: "amber", title: "Macro Risk", desc: "VIX Spike", params: ["VIX > 25", "Fear"] },
-      { id: 7, x: 200, y: 400, icon: Zap, color: "purple", title: "Defense", desc: "Roll Position", params: ["Out in Time", "Credit"] },
-      { id: 8, x: 200, y: 520, icon: ShieldAlert, color: "red", title: "Assignment", desc: "Early Ex", params: ["Monitor", "Pin Risk"] },
-      { id: 9, x: 800, y: 280, icon: BarChart2, color: "amber", title: "Condition", desc: "Time Decay", params: ["Theta > 10", "Passing"] },
-      { id: 10, x: 800, y: 400, icon: PieChart, color: "green", title: "Take Profit", desc: "Close Condor", params: ["50% Max", "Limit"] },
-      { id: 11, x: 800, y: 520, icon: DollarSign, color: "green", title: "Time Stop", desc: "Close All", params: ["At 21 DTE", "Market"] }
+      { id: 1, x: 500, y: 40, icon: Activity, color: "blue", title: "Market", desc: "SOL/USDT 1h", params: ["Closed candles", "Binance Spot"] },
+      { id: 2, x: 500, y: 160, icon: BarChart2, color: "amber", title: "Squeeze", desc: "Bands in Channel", params: ["Bollinger 20, 2", "Keltner 20, 1.5"] },
+      { id: 3, x: 500, y: 280, icon: Zap, color: "green", title: "Entry", desc: "Buy Breakout", params: ["Above upper band", "Market order"] },
+      { id: 4, x: 500, y: 400, icon: ShieldAlert, color: "red", title: "Risk", desc: "Stop Loss", params: ["Distance: 2%", "From entry"] },
+      { id: 5, x: 500, y: 520, icon: ShieldAlert, color: "red", title: "Protect", desc: "Break-Even", params: ["After target 1", "Automatic"] },
+      { id: 6, x: 200, y: 280, icon: Crosshair, color: "amber", title: "Confirm", desc: "ADX > 20", params: ["Period: 14", "1h"] },
+      { id: 7, x: 200, y: 400, icon: Briefcase, color: "purple", title: "Size", desc: "Risk Based", params: ["1% per trade", "1x"] },
+      { id: 8, x: 200, y: 520, icon: ShieldAlert, color: "red", title: "Streak", desc: "3 Losses", params: ["In a row", "Stops strategy"] },
+      { id: 9, x: 800, y: 280, icon: PieChart, color: "green", title: "Target 1", desc: "Sell Half", params: ["At +4%", "50%"] },
+      { id: 10, x: 800, y: 400, icon: TrendingUp, color: "green", title: "Runner", desc: "Trail 3%", params: ["Remaining 50%", "From the high"] },
+      { id: 11, x: 800, y: 520, icon: DollarSign, color: "purple", title: "Exit", desc: "Trail Hit", params: ["Close all", "Market order"] }
     ]
   }
 ]

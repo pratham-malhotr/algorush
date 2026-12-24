@@ -6,12 +6,12 @@ import { motion, AnimatePresence } from "framer-motion"
 import { X, Play, Code2, Wallet, Activity } from "lucide-react"
 
 const SCENES = [
-  { id: "intro", text: "Welcome to Algo Text. The world's most advanced, yet beautifully simple, algorithmic trading platform. Today, we're going to show you how to build, test, and deploy a professional crypto trading bot. In just a few minutes." },
+  { id: "intro", text: "Welcome to Algo Text. A simple way to turn a trading idea into exact rules. Today, we will build a strategy, test it on real market data, and run it on a simulated account." },
   { id: "text", text: "It all starts with a simple text prompt. You do not need to know Python. And you do not need to understand complex logic. Just type your strategy in plain English. For example. Tell the AI. Buy one Bitcoin, when the R.S.I. drops below thirty, and the MAC-D crosses up." },
   { id: "build", text: "Instantly. Our engine translates your English prompt into a fully functional, visual logic flow. You can see the conditions being wired together perfectly. It is entirely transparent. This allows you to easily verify exactly what your bot is going to do." },
-  { id: "test", text: "Next. You can test your strategy against years of historical tick data, in a matter of seconds. Our ultra fast backtesting engine simulates thousands of trades instantly. You will immediately see crucial metrics. Like your total return. Win rate. And the exact number of trades executed." },
-  { id: "wallet", text: "When you are confident in your strategy, and ready to go live, security is our top priority. We use a completely non custodial architecture. Simply connect your own Web 3 wallet, like MetaMask. We never hold your funds. Your keys. Your crypto." },
-  { id: "monitor", text: "Once deployed. Your bot runs continuously on our secure cloud infrastructure. You get a live, twenty four seven monitoring terminal. Watch as your strategy actively scans the market, detects signals, and executes trades with sub-second latency. Completely automatically." },
+  { id: "test", text: "Next, test your strategy on real Binance candles, with fees included. You will see the total return, the win rate, the deepest drop, and every trade. Remember that past results do not predict future ones." },
+  { id: "wallet", text: "When you are confident in your strategy, choose where it runs. Use a simulated account at live prices, or connect a Binance Testnet key and place real orders with test funds." },
+  { id: "monitor", text: "Once started, your strategy keeps running on our servers when you are signed in. Follow every trade on the dashboard, and stop everything with one button." },
   { id: "outro", text: "Algo Text. It is time to trade smarter. Without the manual effort. Close this video, and click 'Start Building' to begin your algorithmic trading journey today." }
 ]
 

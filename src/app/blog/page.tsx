@@ -57,7 +57,7 @@ export default function BlogPage() {
             initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
             className="text-lg text-text-secondary max-w-[650px] mx-auto leading-relaxed font-medium"
           >
-            Explore deep dives into low-latency Rust execution, statistical arbitrage, order flow toxicity, and non-custodial Web3 architecture.
+            How AlgoText works, what our own tests found, and how your data is protected.
           </motion.p>
 
           {/* Search Input Bar */}
@@ -65,7 +65,7 @@ export default function BlogPage() {
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-text-tertiary" />
             <input
               type="text"
-              placeholder="Search articles, indicators, or tags (e.g. VPIN, Rust, StatArb)..."
+              placeholder="Search articles or tags..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full h-11 pl-11 pr-4 rounded-2xl border border-bg-border bg-bg-surface text-sm text-text-primary placeholder:text-text-tertiary outline-none focus:border-accent-blue transition-all shadow-xs"

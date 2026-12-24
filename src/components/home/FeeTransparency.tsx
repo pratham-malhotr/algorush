@@ -19,7 +19,7 @@ export function FeeTransparency() {
               Zero trading volume markups or percentage cuts
             </p>
             <p className="max-w-[400px] text-[16px] leading-[1.6] text-text-tertiary">
-              Trade unlimited volume across 60+ CEX & DEX venues. Flat monthly subscriptions with no profit cuts and no hidden surcharges.
+              AlgoText charges nothing on your trading volume. Flat monthly subscriptions with no profit cuts and no hidden surcharges.
             </p>
           </div>
 

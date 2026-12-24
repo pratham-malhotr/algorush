@@ -1,17 +1,10 @@
 "use client"
 
 import * as React from "react"
-import { Download, Newspaper, Mail, FileText, CheckCircle2, ShieldCheck, Sparkles } from "lucide-react"
+import { Download, Newspaper, Mail } from "lucide-react"
 import { BackButton } from "@/components/ui/BackButton"
 
 export default function PressPage() {
-  const [downloaded, setDownloaded] = React.useState(false)
-
-  function handleDownloadKit() {
-    setDownloaded(true)
-    setTimeout(() => setDownloaded(false), 3000)
-  }
-
   return (
     <div className="min-h-screen bg-white pt-2 pb-32">
       
@@ -32,25 +25,10 @@ export default function PressPage() {
         </h1>
         
         <p className="text-xl text-gray-600 leading-relaxed mb-10 max-w-2xl mx-auto">
-          Official announcements, executive press kits, high-res brand logos, and media contact channels for AlgoText.ai.
+          Logos and a contact address for writing about AlgoText.ai.
         </p>
 
         <div className="flex flex-wrap items-center justify-center gap-4">
-          <button 
-            onClick={handleDownloadKit}
-            className="inline-flex items-center gap-2 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white px-7 py-4 text-base font-bold shadow-lg shadow-blue-500/25 transition-all hover:scale-105"
-          >
-            {downloaded ? (
-              <>
-                <CheckCircle2 className="h-5 w-5 text-emerald-300 animate-bounce" /> Brand Kit Downloaded (.ZIP)
-              </>
-            ) : (
-              <>
-                <Download className="h-5 w-5" /> Download Full Press Kit (35 MB ZIP)
-              </>
-            )}
-          </button>
-
           <a 
             href="mailto:press@algotext.ai" 
             className="inline-flex items-center gap-2 rounded-2xl border border-gray-300 bg-white text-gray-900 px-7 py-4 text-base font-bold hover:bg-gray-50 transition-colors"
@@ -89,14 +67,16 @@ export default function PressPage() {
             <div className="flex items-center justify-between mt-auto pt-4 border-t border-white/10">
               <div>
                 <h4 className="font-bold text-white text-base">Primary Dark Logo</h4>
-                <p className="text-xs text-gray-400">SVG, PNG (Transparent 4000x1000px)</p>
+                <p className="text-xs text-gray-400">SVG</p>
               </div>
-              <button 
-                onClick={handleDownloadKit}
+              <a
+                href="/brand/algotext-dark.svg"
+                download
+                aria-label="Download the dark logo"
                 className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/10 text-white hover:bg-blue-600 transition-colors shadow-md"
               >
                 <Download className="h-5 w-5" />
-              </button>
+              </a>
             </div>
           </div>
 
@@ -110,14 +90,16 @@ export default function PressPage() {
             <div className="flex items-center justify-between mt-auto pt-4 border-t border-gray-200">
               <div>
                 <h4 className="font-bold text-gray-900 text-base">Primary Light Logo</h4>
-                <p className="text-xs text-gray-500">SVG, PNG (Transparent 4000x1000px)</p>
+                <p className="text-xs text-gray-500">SVG</p>
               </div>
-              <button 
-                onClick={handleDownloadKit}
+              <a
+                href="/brand/algotext-light.svg"
+                download
+                aria-label="Download the light logo"
                 className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gray-200 text-gray-900 hover:bg-blue-600 hover:text-white transition-colors shadow-md"
               >
                 <Download className="h-5 w-5" />
-              </button>
+              </a>
             </div>
           </div>
         </div>
@@ -129,7 +111,7 @@ export default function PressPage() {
           <div className="space-y-2 text-center md:text-left">
             <h3 className="text-2xl font-extrabold text-white">Media Inquiries & Interview Requests</h3>
             <p className="text-sm text-gray-300 max-w-xl">
-              Our executive team is available for expert commentary on quantitative trading, AI prompt engineering, and digital asset market structures.
+              Write to us with questions about AlgoText.
             </p>
           </div>
           <a 

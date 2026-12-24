@@ -9,11 +9,10 @@ import { toast } from "sonner"
 import { MERCHANT_BTC_ADDRESS } from "@/lib/payments/btc"
 
 const faqs = [
-  { question: "Can I pay using Bitcoin?", answer: "Not yet. Bitcoin payments are being built. Please do not send funds until they open." },
-  { question: "Can I cancel my subscription?", answer: "Yes, you can cancel your subscription at any time. Your access will remain active until the end of your current billing period." },
-  { question: "What is included in the free trial?", answer: "The 14-day free trial gives you full access to all Pro features. You can build, backtest, and run live strategies to see the value before paying." },
-  { question: "How does premium execution routing work?", answer: "Premium routing reduces latency by connecting directly to exchange APIs through our dedicated institutional-grade servers, ensuring faster trade execution." },
-  { question: "Can I upgrade or downgrade later?", answer: "Absolutely. You can change your plan at any time. Prorated charges or credits will be automatically applied to your account." },
+  { question: "What can I use today?", answer: "Everything that exists today is free: the builder, backtests, the optimizer, paper trading and Binance Spot Testnet trading." },
+  { question: "When do the paid plans open?", answer: "Together with live trading. It is not available yet, so nothing is for sale. The prices and features shown are planned and may change." },
+  { question: "Can I pay using Bitcoin?", answer: "Not yet. Please do not send funds. Any address that asks you to pay for AlgoText today is not ours." },
+  { question: "Does AlgoText take a share of my trades?", answer: "No. There are no volume charges and no share of profits. Exchanges charge their own trading fees." },
 ]
 
 const Tooltip = ({ text, children }: { text: string, children: React.ReactNode }) => (
@@ -160,7 +159,7 @@ export default function PricingPage() {
             initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}
             className="mx-auto max-w-[650px] text-lg md:text-xl text-text-secondary leading-relaxed font-medium"
           >
-            Automate your success without emotion. Choose a predictable flat-rate plan and unlock institutional-grade AI trading capabilities. Pay via Bitcoin.
+            Everything available today is free. Paid plans open together with live trading.
           </motion.p>
         </div>
 
@@ -217,11 +216,11 @@ export default function PricingPage() {
 
               <div className="space-y-4 mb-8">
                 {[
-                  "1 Active Paper Bot",
-                  "NLP Strategy Compiler",
-                  "10 Backtest Runs / day",
-                  "Standard Webhook Execution",
-                  "Community Discord Support"
+                  "Text to strategy",
+                  "Backtests on real candles",
+                  "Optimizer with an unseen-data check",
+                  "20 running paper strategies",
+                  "5 round-the-clock testnet strategies"
                 ].map(feature => (
                   <div key={feature} className="flex items-center gap-3 text-sm text-text-secondary">
                     <Check className="h-4 w-4 text-accent-blue shrink-0" />
@@ -245,7 +244,7 @@ export default function PricingPage() {
             className="relative bg-bg-surface border-2 border-accent-blue rounded-[2.5rem] p-8 flex flex-col justify-between shadow-[0_0_50px_rgba(59,130,246,0.15)] md:-translate-y-4"
           >
             <div className="absolute -top-4 left-1/2 -translate-x-1/2 bg-gradient-to-r from-blue-500 to-cyan-500 text-white text-[11px] font-extrabold uppercase tracking-widest px-4 py-1.5 rounded-full shadow-lg flex items-center gap-1.5">
-              <Star className="h-3 w-3 fill-white" /> Most Popular
+              <Star className="h-3 w-3 fill-white" /> Planned
             </div>
 
             <div>
@@ -253,7 +252,7 @@ export default function PricingPage() {
                 <Zap className="h-4 w-4" /> Professional
               </div>
               <h3 className="text-2xl font-bold text-text-primary mb-2">Live Quant Pro</h3>
-              <p className="text-text-secondary text-sm mb-6">Automate real capital across Binance, OKX, & 60+ exchanges.</p>
+              <p className="text-text-secondary text-sm mb-6">For live trading, once it opens.</p>
               <div className="flex items-baseline gap-1 mb-8">
                 <span className="text-5xl font-extrabold text-text-primary tracking-tight">
                   {isAnnual ? "$45" : "$59"}
@@ -266,13 +265,11 @@ export default function PricingPage() {
 
               <div className="space-y-4 mb-8">
                 {[
-                  "10 Active Live Bots",
-                  "Institutional-Grade Low Latency",
-                  "Unlimited Multi-Year Backtests",
-                  "Binance / OKX / LBank REST & WebSockets",
-                  "Sub-Second Order Routing",
-                  "Custom DSL Webhook Triggers",
-                  "Priority Email & Telegram Support"
+                  "Planned: live spot trading",
+                  "Planned: 10 live strategies",
+                  "Planned: trade alerts",
+                  "Planned: email support",
+                  "Everything in Starter"
                 ].map(feature => (
                   <div key={feature} className="flex items-center gap-3 text-sm text-text-primary font-medium">
                     <Check className="h-4 w-4 text-accent-green shrink-0" />
@@ -287,7 +284,7 @@ export default function PricingPage() {
               className="w-full py-4 rounded-2xl font-bold bg-accent-blue hover:bg-blue-600 text-white shadow-lg shadow-accent-blue/30 transition-all duration-300 flex items-center justify-center gap-2"
             >
               <Bitcoin className="h-4 w-4" />
-              Pay with Bitcoin (PRO)
+              Coming Soon
             </button>
           </motion.div>
 
@@ -301,7 +298,7 @@ export default function PricingPage() {
                 <Crown className="h-4 w-4 text-yellow-500" /> Institutional
               </div>
               <h3 className="text-2xl font-bold text-text-primary mb-2">Elite Fund</h3>
-              <p className="text-text-secondary text-sm mb-6">Dedicated co-located execution & bespoke algorithmic pipelines.</p>
+              <p className="text-text-secondary text-sm mb-6">For teams, once live trading opens.</p>
               <div className="flex items-baseline gap-1 mb-8">
                 <span className="text-5xl font-extrabold text-text-primary tracking-tight">
                   {isAnnual ? "$119" : "$149"}
@@ -314,13 +311,11 @@ export default function PricingPage() {
 
               <div className="space-y-4 mb-8">
                 {[
-                  "Unlimited Live Bots",
-                  "Co-Located Dedicated Servers (<5ms)",
-                  "Custom Python Strategy Engine",
-                  "Multi-Exchange Cross Arbitrage",
-                  "Dedicated Quant Engineer",
-                  "Private Slack / Telegram Channel",
-                  "SLA 99.99% Uptime Guarantee"
+                  "Planned: unlimited live strategies",
+                  "Planned: public API",
+                  "Planned: team accounts",
+                  "Planned: priority support",
+                  "Everything in Pro"
                 ].map(feature => (
                   <div key={feature} className="flex items-center gap-3 text-sm text-text-secondary">
                     <Check className="h-4 w-4 text-accent-blue shrink-0" />
@@ -335,7 +330,7 @@ export default function PricingPage() {
               className="w-full py-4 rounded-2xl font-bold border border-bg-border bg-bg-elevated hover:bg-bg-border/50 text-text-primary transition-all duration-300 flex items-center justify-center gap-2"
             >
               <Bitcoin className="h-4 w-4" />
-              Pay with Bitcoin (Elite)
+              Coming Soon
             </button>
           </motion.div>
 
