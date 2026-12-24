@@ -17,9 +17,9 @@ interface TokenAnalysis {
   timeframe?: string;
   indicators: string[];
   leverage?: number;
-  stopLoss?: number;
-  takeProfit?: number;
-  trailingStop?: number;
+  stopLoss?: string;
+  takeProfit?: string;
+  trailingStop?: string;
   allocation?: number;
 }
 
@@ -69,18 +69,18 @@ const PRESET_STRATEGIES = [
         prompt: "Buy SOL when 5m Volume > 2x Volume SMA and 9 EMA crosses above 21 EMA with RSI between 45 and 65, stop loss 1.5%, take profit 3.5%, 10x leverage"
       },
       {
-        title: "💎 Order Flow Imbalance Momentum",
-        prompt: "Buy BTC on 1m when Orderbook Imbalance > 0.65 and price > VWAP, stop loss 1%, take profit 2.5%, 10x leverage, trailing stop 0.8%"
+        title: "💎 VWAP Volume Momentum",
+        prompt: "Buy BTC on 5m when price crosses above VWAP and Volume > 1.5x Volume SMA, stop loss 1%, take profit 2.5%"
       }
     ]
   },
   {
-    category: "🏛️ Equity & Multi-Asset",
+    category: "🏛️ Breakout & Gold",
     color: "border-amber-500/30 bg-amber-500/10 text-amber-400",
     items: [
       {
-        title: "📈 NVDA Donchian Channel Breakout",
-        prompt: "Buy NVDA when price breaks 20 period Donchian High with Volume > 1.5x SMA, exit on 10 period Donchian Low or 3% trailing stop, allocate 30%"
+        title: "📈 SOL Donchian Channel Breakout",
+        prompt: "Buy SOL on 4h when price crosses above 20 period Donchian High and Volume > 1.5x Volume SMA, exit when price crosses below 10 period Donchian Low, 3% trailing stop, 30% allocation"
       },
       {
         title: "⚖️ Gold / PAXG Safe Haven Momentum",
@@ -196,23 +196,16 @@ export function StrategyPromptStudio() {
       result.leverage = parseInt(levMatch[1])
     }
 
-    // Stop Loss
-    const slMatch = t.match(/(?:stop loss|sl)\s*(?:is|=|at|of)?\s*([\d.]+)%?/i)
-    if (slMatch) {
-      result.stopLoss = parseFloat(slMatch[1])
+    // Distances keep the unit that was typed
+    const distance = (names: string) => {
+      const match = t.match(new RegExp(`(?:${names})\\s*(?:is|=|at|of|:)?\\s*(\\d+(?:\\.\\d+)?)\\s*(%|x?\\s*atr|r\\b)?`)) ??
+        t.match(new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(%|x?\\s*atr|r\\b)?\\s*(?:${names})`))
+      if (!match) return undefined
+      return match[2]?.includes('atr') ? `${match[1]}× ATR` : match[2] === 'r' ? `${match[1]}R` : `${match[1]}%`
     }
-
-    // Take Profit
-    const tpMatch = t.match(/(?:take profit|tp)\s*(?:is|=|at|of)?\s*([\d.]+)%?/i)
-    if (tpMatch) {
-      result.takeProfit = parseFloat(tpMatch[1])
-    }
-
-    // Trailing Stop
-    const trailMatch = t.match(/(?:trailing stop|trailing|trail)\s*(?:is|=|at|of)?\s*([\d.]+)%?/i)
-    if (trailMatch) {
-      result.trailingStop = parseFloat(trailMatch[1])
-    }
+    result.trailingStop = distance('trailing stop|trailing|trail')
+    result.stopLoss = distance('stop loss|stop-loss|sl\\b')
+    result.takeProfit = distance('take profit|take-profit|tp\\b|target')
 
     return result
   }, [prompt])
@@ -220,8 +213,7 @@ export function StrategyPromptStudio() {
   // Speech Recognition Handler
   const toggleSpeechRecognition = () => {
     if (!speechSupported) {
-      toast.info("Voice input simulated: Speak your strategy...")
-      setPrompt("Buy BTC when 20 EMA crosses above 50 EMA on 15m and RSI < 35, stop loss 2%, take profit 6%, 10x leverage")
+      toast.error("Voice input is not supported in this browser. Try Chrome or Edge.")
       return
     }
 
@@ -298,13 +290,8 @@ export function StrategyPromptStudio() {
       enhanced += ", take profit 6.0%"
     }
 
-    // Add leverage if missing
-    if (!/\b(\d+x|leverage)\b/.test(t)) {
-      enhanced += ", 5x leverage"
-    }
-
     setPrompt(enhanced)
-    toast.success("✨ Auto-enhanced with institutional risk safeguards!")
+    toast.success("✨ Added the missing timeframe, confirmation and risk limits. Check them before building.")
   }
 
   // Assemble Clause Matrix into Prompt
@@ -321,7 +308,7 @@ export function StrategyPromptStudio() {
     const target = textToCompile || prompt
     if (!target.trim() || buildupPipelineStage > 0) return
     await executeFullEndToEndBuild(target)
-    setIsPromptStudioOpen(false)
+    if (!useBuilderStore.getState().chatHistory.at(-1)?.metadata?.failed) setIsPromptStudioOpen(false)
   }
 
   const isBuilding = buildupPipelineStage > 0
@@ -461,7 +448,7 @@ export function StrategyPromptStudio() {
             {/* Risk Bracket */}
             {(analysis.stopLoss || analysis.takeProfit) && (
               <span className="px-2 py-0.5 rounded-md font-bold shrink-0 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                🛡️ SL {analysis.stopLoss || 3}% / TP {analysis.takeProfit || 6}%
+                🛡️ SL {analysis.stopLoss ?? '—'} / TP {analysis.takeProfit ?? '—'}
               </span>
             )}
           </div>
@@ -657,7 +644,7 @@ export function StrategyPromptStudio() {
                 <option value="ETH/USDT">ETH/USDT</option>
                 <option value="SOL/USDT">SOL/USDT</option>
                 <option value="NEAR/USDT">NEAR/USDT</option>
-                <option value="NVDA">NVDA</option>
+                <option value="BNB/USDT">BNB/USDT</option>
               </select>
             </div>
 

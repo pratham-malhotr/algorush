@@ -138,7 +138,7 @@ export const cases: Case[] = [
     (strategy, backtest) => {
       assert.equal(strategyLookbackByTimeframe(strategy).get('3m'), 1599)
       assert.match(paperStrategyError(strategy) ?? '', /1,000 candles/)
-      assert.equal(backtest.history.candleCount, 10_000, 'The capped trading window must remain available in addition to the 1,599 warmup candles.')
+      assert.equal(backtest.history.candleCount, 21 * 480, 'All 21 requested days must remain available in addition to the 1,599 warmup candles.')
     }),
   routeCase('08', 'Short Keltner and Supertrend with staged cover',
     'Short ETH/USDT on 15m with 4x leverage when (close below lower Keltner(20, 2.5) and close below supertrend(10, 3)) or (Williams R(14) crosses below -55 and 1h HMA(30) falling). Cover when close above 1h EMA(20) or after 12 hours. Use $500. Stop loss 2%. Take 45% off at 2% profit and move the stop to break even. Take 35% off at 4% profit and trail the rest by 1.2%.',
@@ -221,8 +221,11 @@ export const cases: Case[] = [
   routeCase('16', 'Consecutive losses halt new entries',
     'Buy BTC/USDT on 1m when close above 90. Exit after 12 hours. Use $2500. Stop loss 2%. Pause trading after 2 consecutive losses.',
     strategy => {
-      const bars = [100, 96, 100, 96, 100, 96, 100].map((price, index) => bar(index, price))
+      // Each stop leaves that candle's close free for a new entry. After the second loss, later signals stay ignored.
+      const bars = [100, 96, 92.5, 90.5, 100, 96, 100].map((price, index) => bar(index, price))
       assert.deepEqual(simulate(strategy, bars).map(fill => fill.reason), ['STOP_LOSS', 'STOP_LOSS'])
+      const unlimited = { ...strategy, riskParameters: { ...strategy.riskParameters, maxConsecutiveLosses: undefined } }
+      assert.ok(simulate(unlimited, bars).length > 2)
     }),
   routeCase('17', 'Exact USDC quote with separate BTC benchmark',
     'Buy ETH/USDC on 1h when (MACD(5,22,7) crosses above MACD signal and 1d RSI(14) above 45) or OBV rising. Exit when MACD histogram(5,22,7) below 0. Use $480. Stop loss 3%.',

@@ -40,7 +40,7 @@ export function TriggerNode({ data, selected }: { data: any; selected?: boolean 
 
         <span className="text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 flex items-center gap-1">
           <Radio className="h-2.5 w-2.5 animate-pulse" />
-          <span>L2 WEBSOCKET</span>
+          <span>CANDLE CLOSE</span>
         </span>
       </div>
 
@@ -64,8 +64,8 @@ export function TriggerNode({ data, selected }: { data: any; selected?: boolean 
       {/* ═══ ANIMATED LIVE MARKET STREAM PULSE SVG ═══ */}
       <div className="mb-2.5 rounded-xl border border-slate-200 bg-white p-2 overflow-hidden shadow-xs">
         <div className="flex items-center justify-between text-[8.5px] font-mono mb-1">
-          <span className="text-slate-600">Continuous Tick Feed</span>
-          <span className="text-cyan-700 font-bold">Zero-Lag Ingestion</span>
+          <span className="text-slate-600">Closed candles</span>
+          <span className="text-cyan-700 font-bold">Illustration</span>
         </div>
 
         <svg className="w-full h-7 overflow-visible" viewBox="0 0 260 28" fill="none">
@@ -91,11 +91,11 @@ export function TriggerNode({ data, selected }: { data: any; selected?: boolean 
       <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[10px] font-mono">
         <div className="flex items-center gap-1 text-slate-400">
           <Cpu className="h-3 w-3 text-cyan-400" />
-          <span>Latency: <span className="text-emerald-400 font-bold">3.8ms</span></span>
+          <span>Runs on: <span className="text-emerald-400 font-bold">each close</span></span>
         </div>
         <span className="text-emerald-400 font-bold flex items-center gap-1">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-          Engine Active
+          Start
         </span>
       </div>
 

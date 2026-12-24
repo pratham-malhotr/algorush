@@ -19,7 +19,7 @@ const CATEGORIES = [
       { 
         label: "Golden Cross (50/200 EMA)", 
         type: "conditionNode", 
-        dsl: { left: { type: 'EMA', timeframe: '5m', parameters: { period: 50 } }, comparator: 'CROSSES_ABOVE', right: { type: 'EMA', timeframe: '5m', parameters: { period: 200 } }, logicalOperator: 'AND' } 
+        dsl: { left: { type: 'EMA', parameters: { period: 50 } }, comparator: 'CROSSES_ABOVE', right: { type: 'EMA', parameters: { period: 200 } }, logicalOperator: 'AND' } 
       },
       { 
         label: "RSI Oversold (< 30)", 
@@ -29,7 +29,7 @@ const CATEGORIES = [
       { 
         label: "MACD Signal Line Cross", 
         type: "conditionNode", 
-        dsl: { left: { type: 'MACD', parameters: { fast: 12, slow: 26 } }, comparator: 'CROSSES_ABOVE', right: { type: 'MACD_SIGNAL', parameters: { period: 9 } }, logicalOperator: 'AND' } 
+        dsl: { left: { type: 'MACD', parameters: { fast: 12, slow: 26, signal: 9 } }, comparator: 'CROSSES_ABOVE', right: { type: 'MACD_SIGNAL', parameters: { fast: 12, slow: 26, signal: 9 } }, logicalOperator: 'AND' } 
       },
       { 
         label: "Bollinger Lower Breakout", 
@@ -54,17 +54,47 @@ const CATEGORIES = [
       { 
         label: "Volume Spike (1.5x SMA)", 
         type: "conditionNode", 
-        dsl: { left: { type: 'VOLUME' }, comparator: 'GREATER_THAN', right: { type: 'VOLUME_SMA', parameters: { period: 20 } }, logicalOperator: 'AND' } 
+        dsl: { left: { type: 'VOLUME' }, comparator: 'GREATER_THAN', right: { type: 'VOLUME_SMA', parameters: { period: 20, factor: 1.5 } }, logicalOperator: 'AND' } 
       },
       { 
-        label: "Binance Funding Rate Filter (< 0%)", 
+        label: "Squeeze (Bands Inside Keltner)", 
         type: "conditionNode", 
-        dsl: { left: { type: 'FUNDING_RATE' }, comparator: 'LESS_THAN', right: 0.0, logicalOperator: 'AND' } 
+        dsl: { left: { type: 'BOLLINGER_UPPER', offset: 1, parameters: { period: 20, multiplier: 2 } }, comparator: 'LESS_THAN', right: { type: 'KELTNER_UPPER', offset: 1, parameters: { period: 20, multiplier: 1.5 } }, logicalOperator: 'AND' } 
       },
       { 
-        label: "Orderbook Imbalance (> 65% Buy)", 
+        label: "Donchian Breakout (20 Bars)", 
         type: "conditionNode", 
-        dsl: { left: { type: 'ORDERBOOK_IMBALANCE' }, comparator: 'GREATER_THAN', right: 65, logicalOperator: 'AND' } 
+        dsl: { left: { type: 'PRICE' }, comparator: 'CROSSES_ABOVE', right: { type: 'DONCHIAN_HIGH', parameters: { period: 20 } }, logicalOperator: 'AND' } 
+      },
+      { 
+        label: "Z-Score Stretched (< -2)", 
+        type: "conditionNode", 
+        dsl: { left: { type: 'ZSCORE', parameters: { period: 50 } }, comparator: 'LESS_THAN', right: -2, logicalOperator: 'AND' } 
+      },
+      { 
+        label: "Price Above Ichimoku Cloud Span A", 
+        type: "conditionNode", 
+        dsl: { left: { type: 'PRICE' }, comparator: 'GREATER_THAN', right: { type: 'ICHIMOKU_SENKOU_A' }, logicalOperator: 'AND' } 
+      },
+      { 
+        label: "Bullish RSI Divergence", 
+        type: "conditionNode", 
+        dsl: { left: { type: 'RSI_DIVERGENCE', parameters: { period: 14, lookback: 30 } }, comparator: 'EQUAL', right: 1, logicalOperator: 'AND' } 
+      },
+      { 
+        label: "Bullish Engulfing Candle", 
+        type: "conditionNode", 
+        dsl: { left: { type: 'BULLISH_ENGULFING' }, comparator: 'EQUAL', right: 1, logicalOperator: 'AND' } 
+      },
+      { 
+        label: "Money Flow Rising (MFI > 55)", 
+        type: "conditionNode", 
+        dsl: { left: { type: 'MFI', parameters: { period: 14 } }, comparator: 'GREATER_THAN', right: 55, logicalOperator: 'AND' } 
+      },
+      { 
+        label: "Price Above Session VWAP", 
+        type: "conditionNode", 
+        dsl: { left: { type: 'PRICE' }, comparator: 'GREATER_THAN', right: { type: 'SESSION_VWAP' }, logicalOperator: 'AND' } 
       },
       { 
         label: "Stochastic Oversold (< 20)", 
@@ -94,6 +124,11 @@ const CATEGORIES = [
         dsl: { left: { type: 'PRICE' }, comparator: 'GREATER_THAN', right: { type: 'BOLLINGER_UPPER', parameters: { period: 20, multiplier: 2 } }, logicalOperator: 'OR' } 
       },
       { 
+        label: "Chandelier Exit (22, 3)", 
+        type: "conditionNode", 
+        dsl: { left: { type: 'PRICE' }, comparator: 'CROSSES_BELOW', right: { type: 'CHANDELIER_LONG', parameters: { period: 22, multiplier: 3 } }, logicalOperator: 'OR' } 
+      },
+      { 
         label: "Time Since Entry (> 24h)", 
         type: "conditionNode", 
         dsl: { left: { type: 'TIME_SINCE_ENTRY' }, comparator: 'GREATER_THAN', right: 86400, logicalOperator: 'OR' } 
@@ -106,13 +141,10 @@ const CATEGORIES = [
     bgColor: "bg-purple-500",
     blocks: [
       { label: "Market Buy (50% Account)", type: "executeNode", dsl: { type: 'BUY', orderType: 'MARKET', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 50 } },
-      { label: "Limit Order (Post-Only)", type: "executeNode", dsl: { type: 'BUY', orderType: 'LIMIT', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 50 } },
+      { label: "Limit Buy (0.2% Below Close)", type: "executeNode", dsl: { type: 'BUY', orderType: 'LIMIT', limitPriceOffsetPct: 0.2, quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 50 } },
       { label: "Volatility Risk Sizing (1%)", type: "executeNode", dsl: { type: 'BUY', orderType: 'MARKET', quantityType: 'VOLATILITY_RISK_PCT', quantityValue: 1 } },
-      { label: "Half-Kelly Optimal Size", type: "executeNode", dsl: { type: 'BUY', orderType: 'MARKET', quantityType: 'KELLY_CRITERION', quantityValue: 0.5 } },
-      { label: "TWAP Execution (Binance)", type: "executeNode", dsl: { type: 'BUY', orderType: 'TWAP', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 50 } },
-      { label: "Grid Step Limit Order", type: "executeNode", dsl: { type: 'BUY', orderType: 'GRID_LIMIT', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 25 } },
+      { label: "Fixed $500 Buy", type: "executeNode", dsl: { type: 'BUY', orderType: 'MARKET', quantityType: 'FIXED_USD', quantityValue: 500 } },
       { label: "Sell Position (Short)", type: "executeNode", dsl: { type: 'SELL', orderType: 'MARKET', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 50 } },
-      { label: "Close Position", type: "executeNode", dsl: { type: 'CLOSE_POSITION' } },
     ]
   },
   {
@@ -166,15 +198,16 @@ const CATEGORIES = [
     bgColor: "bg-accent-amber",
     blocks: [
       { label: "Stop Loss (3%) & Take Profit (6%)", type: "riskNode", dsl: { stopLossPercentage: 3, takeProfitPercentage: 6, riskPerTradePct: 1 } },
-      { label: "ATR Trailing Stop Loss (2%)", type: "riskNode", dsl: { trailingStopPercentage: 2, stopLossPercentage: 2.5 } },
+      { label: "ATR Stop (1.5x) & 2R Target", type: "riskNode", dsl: { stopLossAtrMultiple: 1.5, takeProfitRMultiple: 2, atrPeriod: 14 } },
+      { label: "ATR Trailing Stop (3x)", type: "riskNode", dsl: { stopLossAtrMultiple: 2, trailingStopAtrMultiple: 3 } },
       { label: "Max Daily Drawdown Guard (5%)", type: "riskNode", dsl: { maxDailyDrawdownPct: 5, stopLossPercentage: 3 } },
-      { label: "Binance Futures Leverage (10x Cross)", type: "riskNode", dsl: { leverage: 10, marginMode: 'CROSS', stopLossPercentage: 2 } },
+      { label: "Simulated Leverage (3x)", type: "riskNode", dsl: { leverage: 3, stopLossPercentage: 2 } },
     ]
   }
 ]
 
 export function BlockLibrary() {
-  const { addChatMessage } = useBuilderStore()
+  const { executeFullEndToEndBuild, buildupPipelineStage } = useBuilderStore()
   const [searchQuery, setSearchQuery] = React.useState("")
   const [openCategories, setOpenCategories] = React.useState<Record<string, boolean>>({
     "CONFLUENCE & LOGIC": true,
@@ -232,7 +265,7 @@ export function BlockLibrary() {
           <div className="mb-3 rounded-xl border border-accent-blue/30 bg-accent-blue/10 p-2.5 flex flex-col gap-1.5 shadow-sm">
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-accent-blue">
               <Sparkles className="h-3.5 w-3.5 animate-pulse" />
-              <span>Ask Gemini Flash 8B</span>
+              <span>Ask AI Copilot</span>
             </div>
             <p className="text-[10px] text-text-secondary leading-snug line-clamp-2">
               Compile &ldquo;{searchQuery}&rdquo; into canvas strategy
@@ -240,9 +273,10 @@ export function BlockLibrary() {
             <button
               type="button"
               onClick={() => {
-                addChatMessage({ role: 'user', content: searchQuery })
+                void executeFullEndToEndBuild(searchQuery)
                 toast.info(`Sent to AI Copilot: "${searchQuery}"`)
               }}
+              disabled={buildupPipelineStage > 0}
               className="mt-0.5 flex items-center justify-center gap-1 w-full py-1 px-2 rounded-lg bg-accent-blue text-white text-[11px] font-bold hover:bg-blue-600 transition-colors shadow-xs"
             >
               <span>Build with AI</span>

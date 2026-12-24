@@ -7,6 +7,8 @@ import {
   Copy, Check, Layers, AlertTriangle, Sparkles, RefreshCw
 } from "lucide-react"
 import { useBuilderStore } from "@/store/useBuilderStore"
+import { historySummary } from "@/lib/builder/backtestHistory"
+import { riskDistances } from "@/lib/builder/strategyGraph"
 import { usePaperTradingStore } from "@/store/usePaperTradingStore"
 import { toast } from "sonner"
 
@@ -30,15 +32,14 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
 
   if (!isBuildupHubOpen || !lastBuildupReport) return null
 
-  const { strategy, backtestResult, verificationAudit, reasoning, riskAssessment, suggestedTweaks, modelUsed } = lastBuildupReport
+  const { strategy, backtestResult, backtestError, verificationAudit, reasoning, riskAssessment, suggestedTweaks, modelUsed } = lastBuildupReport
 
   const isShort = strategy.action?.type === 'SELL'
   const symbol = strategy.instruments?.[0]?.symbol || 'BTC/USDT'
-  const tf = strategy.timeframe || '1h'
+  const tf = strategy.timeframe || '15m'
   const lev = strategy.action?.leverage || strategy.riskParameters?.leverage || 1
-  const sl = strategy.riskParameters?.stopLossPercentage
-  const tp = strategy.riskParameters?.takeProfitPercentage
-  const trail = strategy.riskParameters?.trailingStopPercentage
+  const tiers = strategy.riskParameters.takeProfitLadder?.length
+  const { stop, target, trailing } = riskDistances(strategy.riskParameters)
 
   // Deploy to Paper Trading Sandbox
   const handleDeployToPaper = async () => {
@@ -46,7 +47,7 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
     try {
       await new Promise(r => setTimeout(r, 600))
       deployStrategy(strategy, { validate: true })
-      toast.success(`🚀 '${strategy.name}' deployed to Paper Trading Sandbox with $100k balance!`)
+      toast.success(`🚀 '${strategy.name}' deployed to Paper Trading Sandbox!`)
       setIsBuildupHubOpen(false)
     } catch (err: any) {
       toast.error("Failed to deploy to sandbox: " + err.message)
@@ -96,7 +97,7 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
                   {strategy.name}
                 </h2>
                 <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-400">
-                  Compiled & Verified
+                  Compiled
                 </span>
               </div>
               <p className="text-[11px] text-text-tertiary">
@@ -126,7 +127,7 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
                   ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30' 
                   : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
               }`}>
-                {isShort ? '🔻 SHORT / SELL' : '🟢 LONG / BUY'}
+                {strategy.oppositeSide ? '↕️ LONG & SHORT' : isShort ? '🔻 SHORT / SELL' : '🟢 LONG / BUY'}
               </span>
 
               <span className="px-2.5 py-1 rounded-lg font-bold bg-accent-blue/10 text-accent-blue border border-accent-blue/20">
@@ -142,7 +143,7 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
               </span>
 
               <span className="px-2.5 py-1 rounded-lg font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                🛡️ SL {sl === undefined ? "—" : sl + "%"} | TP {tp === undefined ? "—" : tp + "%"} {trail ? `| Trail ${trail}%` : ''}
+                🛡️ SL {stop ?? '—'} | TP {tiers ? `${tiers} tiers` : target ?? '—'} {trailing ? `| Trail ${trailing}` : ''}
               </span>
             </div>
 
@@ -154,15 +155,23 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
             )}
           </div>
 
-          {/* Instant 90-Day Backtest Performance Preview */}
+          {!backtestResult && backtestError && (
+            <div className="rounded-xl border border-accent-blue/30 bg-accent-blue/5 p-4 flex items-center gap-2 text-xs text-text-secondary">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>No backtest yet. {backtestError}</span>
+            </div>
+          )}
+
+          {/* Historical backtest preview */}
           {backtestResult && (
             <div className="rounded-xl border border-accent-blue/30 bg-accent-blue/5 p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <BarChart3 className="h-4 w-4 text-accent-blue" />
                   <span className="text-xs font-bold text-text-primary uppercase tracking-wider">
-                    Instant 90-Day Backtest Simulation
+                    Historical Backtest
                   </span>
+                  <span className="text-[10px] text-text-tertiary">{historySummary(backtestResult.history)}</span>
                 </div>
                 <span className={`px-2.5 py-0.5 rounded-lg font-mono font-bold text-xs ${
                   (backtestResult.metrics.totalReturnRaw ?? 0) >= 0
@@ -196,7 +205,7 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
                 </div>
                 <div className="rounded-lg bg-bg-surface/80 border border-bg-border/60 p-2">
                   <span className="block text-[10px] text-text-tertiary mb-0.5">Friction Model</span>
-                  <span className="font-mono font-bold text-sm text-amber-400">0.05% Fee</span>
+                  <span className="font-mono font-bold text-sm text-amber-400">{backtestResult.history.feeRate}% Fee</span>
                 </div>
               </div>
             </div>
@@ -208,7 +217,7 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
               <div className="rounded-xl border border-accent-blue/20 bg-accent-blue/5 p-3.5 flex flex-col gap-1.5">
                 <div className="flex items-center gap-1.5 font-bold text-accent-blue">
                   <TrendingUp className="h-3.5 w-3.5" />
-                  <span>Quantitative Edge Rationale</span>
+                  <span>How This Strategy Works</span>
                 </div>
                 <p className="text-text-secondary leading-relaxed text-[11.5px]">
                   {reasoning}
@@ -220,7 +229,7 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
               <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3.5 flex flex-col gap-1.5">
                 <div className="flex items-center gap-1.5 font-bold text-emerald-400">
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>Liquidation Buffer & Risk Audit</span>
+                  <span>Risk Check</span>
                 </div>
                 <p className="text-text-secondary leading-relaxed text-[11.5px]">
                   {riskAssessment}
@@ -314,7 +323,7 @@ export function StrategyBuildupHubModal({ onOpenDeployModal }: StrategyBuildupHu
               className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-500/20 transition-all hover:scale-102"
             >
               <Zap className="h-3.5 w-3.5 fill-current text-white" />
-              <span>Deploy Live Execution</span>
+              <span>Deployment Options</span>
             </button>
           </div>
         </div>

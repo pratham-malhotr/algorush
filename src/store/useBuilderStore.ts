@@ -15,8 +15,10 @@ import {
 import type { BacktestResult } from '@/lib/backtester/engine'
 import { loadHistoricalMarket, simulateHistoricalMarket, type BacktestConfig, type HistoricalBacktest } from '@/lib/builder/backtestHistory'
 import { getBuilderLearningStorage, learnBuilderLessons, learnBuilderOutcome } from '@/lib/builder/learning'
-import { conditionLabel, projectStrategyGraph } from '@/lib/builder/strategyGraph'
-import { StrategyDSLSchema, TimeframeSchema, type StrategyDSL, type Condition } from '@/lib/types/strategy'
+import { describeBuildFailure, openClarification } from '@/lib/builder/chatCommands'
+import { builderPreset } from '@/lib/builder/presets'
+import { compileStrategyGraph, conditionLabel, conditionRole, executionLabel, projectStrategyGraph, reachableNodeIds, releaseConnector, removeGraphNodes, triggerLabel } from '@/lib/builder/strategyGraph'
+import { StrategyDSLSchema, TimeframeSchema, type StrategyDSL } from '@/lib/types/strategy'
 import { latestCloseTime } from '@/lib/paper/market'
 import { toast } from 'sonner'
 import { normalizeStrategyDSL } from '@/lib/parser/strategyNormalizer'
@@ -46,6 +48,8 @@ export type ChatMessage = {
     isAi?: boolean;
     reasoning?: string;
     pendingStrategy?: { draft: string; missing: 'market' | 'side' | 'entry' };
+    completesBuild?: boolean;
+    failed?: boolean;
     riskAssessment?: string;
     suggestedTweaks?: string[];
     strategy?: StrategyDSL;
@@ -65,6 +69,7 @@ export type ChatMessage = {
       estimatedLiquidationDistancePct?: number;
     };
     backtestResult?: BacktestResult;
+    backtestHistory?: HistoricalBacktest['history'];
   };
 };
 
@@ -161,6 +166,7 @@ interface BuilderState {
   isHundredStrategiesModalOpen: boolean
   setIsHundredStrategiesModalOpen: (isOpen: boolean) => void
   loadStrategyIntoCanvas: (strategy: unknown) => void
+  importStrategy: (file: unknown) => boolean
   runHistoricalBacktest: () => Promise<HistoricalBacktest | null>
   autoLayoutNodes: () => void
 
@@ -170,6 +176,10 @@ interface BuilderState {
     stopLoss?: number;
     takeProfit?: number;
     trailingStop?: number;
+    stopLossAtrMultiple?: number;
+    takeProfitAtrMultiple?: number;
+    takeProfitRMultiple?: number;
+    trailingStopAtrMultiple?: number;
     symbol?: string;
     timeframe?: string;
     quantityValue?: number;
@@ -185,6 +195,7 @@ interface BuilderState {
   
   setSelectedNodeId: (id: string | null) => void
   updateNodeData: (id: string, data: any) => void
+  removeNodes: (ids: string[]) => void
   compileGraphToDSL: () => void
   validateGraph: () => GraphValidationResult
   loadPresetTemplate: (templateId: string) => void
@@ -268,12 +279,36 @@ function currentBacktestConfig(state: BuilderState): BacktestConfig {
 
 function historicalKey(strategy: StrategyDSL, config: BacktestConfig) {
   const timeframe = strategy.timeframe ?? '15m'
-  return JSON.stringify([strategy.instruments, timeframe, strategy.entryConditions, strategy.exitConditions,
-    strategy.filters, config.days, config.benchmark, latestCloseTime(timeframe, Date.now())])
+  const { atrPeriod, stopLossAtrMultiple, takeProfitAtrMultiple, trailingStopAtrMultiple } = strategy.riskParameters
+  return JSON.stringify([strategy.instruments, timeframe, strategy.entryConditions, strategy.exitConditions, strategy.oppositeSide,
+    [atrPeriod, stopLossAtrMultiple, takeProfitAtrMultiple, trailingStopAtrMultiple], strategy.filters, config.days, config.benchmark, latestCloseTime(timeframe, Date.now())])
 }
 
-function compiledOptionalBlocks<T>(blocks: T[], previous: T[] | undefined): T[] | undefined {
-  return blocks.length > 0 || previous !== undefined ? blocks : undefined
+// React Flow reports the edges of a deleted node just before the node itself, in the same event.
+let detachedEdges: Edge[] = []
+let activeBuild: AbortController | undefined
+
+function withoutUndefined<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T
+}
+
+function pushSnapshot(state: BuilderState, canvas: CanvasSnapshot) {
+  return { ...canvas, history: [...state.history.slice(0, state.historyIndex + 1), canvas], historyIndex: state.historyIndex + 1 }
+}
+
+function replaceSnapshot(state: BuilderState, canvas: CanvasSnapshot) {
+  return { ...canvas, history: state.history.map((entry, index) => index === state.historyIndex ? canvas : entry) }
+}
+
+function relabelTrigger() {
+  useBuilderStore.setState(state => {
+    const strategy = state.strategyDSL
+    if (!strategy) return state
+    return replaceSnapshot(state, {
+      edges: state.edges,
+      nodes: state.nodes.map(node => node.type === 'triggerNode' ? { ...node, data: { ...node.data, label: triggerLabel(strategy) } } : node),
+    })
+  })
 }
 
 export const useBuilderStore = create<BuilderState>((set, get) => ({
@@ -320,7 +355,7 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
   isAnimatingBuild: false,
   
   // AI Copilot Model & API Key
-  aiModel: (typeof window !== 'undefined' ? (localStorage.getItem('algorush_ai_model') as AiModelType) : null) || 'claude-3-7-sonnet',
+  aiModel: (typeof window !== 'undefined' ? (localStorage.getItem('algorush_ai_model') as AiModelType) : null) || 'groq-gpt-120b',
   setAiModel: (model) => {
     if (typeof window !== 'undefined') {
       localStorage.setItem('algorush_ai_model', model)
@@ -399,10 +434,13 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
 
   updateStrategy: (strategy) => {
     const previous = get().strategyDSL
-    const preserveCanvas = previous && ['entryConditions', 'exitConditions', 'action', 'riskParameters', 'filters', 'logicGates', 'webhooks'].every(
+    const preserveCanvas = previous && ['entryConditions', 'exitConditions', 'oppositeSide', 'action', 'riskParameters', 'filters', 'logicGates', 'webhooks'].every(
       key => JSON.stringify(previous[key as keyof StrategyDSL]) === JSON.stringify(strategy[key as keyof StrategyDSL]),
     )
-    const canvas = preserveCanvas ? { nodes: get().nodes, edges: get().edges } : projectStrategyGraph(strategy)
+    const canvas = preserveCanvas ? {
+      nodes: get().nodes.map(node => node.type === 'triggerNode' ? { ...node, data: { ...node.data, label: triggerLabel(strategy) } } : node),
+      edges: get().edges,
+    } : projectStrategyGraph(strategy)
     set({
       ...canvas,
       strategyDSL: strategy,
@@ -426,8 +464,22 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
     if (!current) return
 
     const timeframe = TimeframeSchema.safeParse(updates.timeframe ?? current.timeframe)
-    const risk = current.riskParameters
     const { action, instruments } = current
+    const risk = { ...current.riskParameters }
+    // Each distance has one unit, so a new value replaces the one it was written in before.
+    if (updates.stopLoss !== undefined || updates.stopLossAtrMultiple !== undefined) {
+      risk.stopLossPercentage = updates.stopLoss
+      risk.stopLossAtrMultiple = updates.stopLossAtrMultiple
+    }
+    if (updates.takeProfit !== undefined || updates.takeProfitAtrMultiple !== undefined || updates.takeProfitRMultiple !== undefined) {
+      risk.takeProfitPercentage = updates.takeProfit
+      risk.takeProfitAtrMultiple = updates.takeProfitAtrMultiple
+      risk.takeProfitRMultiple = updates.takeProfitRMultiple
+    }
+    if (updates.trailingStop !== undefined || updates.trailingStopAtrMultiple !== undefined) {
+      risk.trailingStopPercentage = updates.trailingStop
+      risk.trailingStopAtrMultiple = updates.trailingStopAtrMultiple
+    }
     const updated: StrategyDSL = {
       ...current,
       name: updates.name ?? current.name,
@@ -435,36 +487,55 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
       instruments: updates.symbol && instruments[0]
         ? [{ ...instruments[0], symbol: updates.symbol }, ...instruments.slice(1)]
         : instruments,
-      action: {
+      action: withoutUndefined({
         ...action,
         type: updates.side ?? action.type,
         orderType: updates.orderType ?? action.orderType,
         quantityValue: updates.quantityValue ?? action.quantityValue,
         leverage: updates.leverage ?? action.leverage,
-      },
-      riskParameters: {
-        ...risk,
-        stopLossPercentage: updates.stopLoss ?? risk.stopLossPercentage,
-        takeProfitPercentage: updates.takeProfit ?? risk.takeProfitPercentage,
-        trailingStopPercentage: updates.trailingStop ?? risk.trailingStopPercentage,
-        leverage: updates.leverage ?? risk.leverage,
-      },
+      }),
+      riskParameters: withoutUndefined({ ...risk, leverage: updates.leverage ?? risk.leverage }),
     }
     get().updateStrategy(updated)
     toast.success("Strategy updated")
   },
 
   onNodesChange: (changes: NodeChange[]) => {
-    const newNodes = applyNodeChanges(changes, get().nodes)
-    set({ nodes: newNodes })
-    if (changes.some(change => change.type === 'add' || change.type === 'remove' || change.type === 'reset')) {
-      get().compileGraphToDSL()
+    const removed = changes.flatMap(change => change.type === 'remove' ? [change.id] : [])
+    const others = changes.filter(change => change.type !== 'remove')
+    if (others.length > 0) {
+      const nodes = applyNodeChanges(others, get().nodes)
+      if (others.every(change => change.type === 'select')) set({ nodes })
+      else set(state => replaceSnapshot(state, { nodes, edges: state.edges }))
+      if (others.some(change => change.type === 'add' || change.type === 'reset')) get().compileGraphToDSL()
     }
+    if (removed.length > 0) get().removeNodes(removed)
+  },
+
+  removeNodes: (ids) => {
+    set(state => {
+      const known = new Set(state.edges.map(edge => edge.id))
+      const edges = [...state.edges, ...detachedEdges.filter(edge => !known.has(edge.id))]
+      const canvas = removeGraphNodes(state.nodes, edges, ids)
+      return {
+        ...(detachedEdges.length > 0 ? replaceSnapshot(state, canvas) : pushSnapshot(state, canvas)),
+        selectedNodeId: state.selectedNodeId && ids.includes(state.selectedNodeId) ? null : state.selectedNodeId,
+      }
+    })
+    detachedEdges = []
+    get().compileGraphToDSL()
   },
 
   onEdgesChange: (changes: EdgeChange[]) => {
-    const newEdges = applyEdgeChanges(changes, get().edges)
-    set({ edges: newEdges })
+    const removed = new Set(changes.flatMap(change => change.type === 'remove' ? [change.id] : []))
+    const edges = applyEdgeChanges(changes, get().edges)
+    if (removed.size > 0) {
+      detachedEdges = get().edges.filter(edge => removed.has(edge.id))
+      queueMicrotask(() => { detachedEdges = [] })
+      set(state => pushSnapshot(state, { nodes: state.nodes, edges }))
+    } else {
+      set({ edges })
+    }
     if (changes.some(change => change.type !== 'select')) get().compileGraphToDSL()
   },
 
@@ -515,27 +586,29 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
   setSelectedNodeId: (id) => set({ selectedNodeId: id }),
   updateNodeData: (id, newData) => {
     set((state) => {
-      const nodes = state.nodes.map(node => {
+      const current = state.nodes.find(node => node.id === id)
+      const changesRole = newData.category !== undefined && current?.type === 'conditionNode' &&
+        conditionRole(newData.category) !== conditionRole(current.data.category)
+      const nodes = (changesRole ? releaseConnector(state.nodes, id) : state.nodes).map(node => {
         if (node.id !== id) return node
         const data = { ...node.data, ...newData }
         if (newData.dslCondition) data.label = conditionLabel(newData.dslCondition)
+        if (newData.dslAction) data.label = executionLabel(newData.dslAction)
+        if (newData.dslGate) data.label = newData.dslGate.operator.replaceAll('_', ' ')
         return { ...node, data }
       })
       const edges = state.edges.map(edge => edge.source === id && newData.dslCondition && edge.label
         ? { ...edge, label: newData.dslCondition.logicalOperator ?? 'AND' } : edge)
-      return {
-        nodes,
-        edges,
-        history: [...state.history.slice(0, state.historyIndex + 1), { nodes, edges }],
-        historyIndex: state.historyIndex + 1,
-      }
+      return pushSnapshot(state, { nodes, edges })
     })
     get().compileGraphToDSL()
   },
   
   addChatMessage: (msg) => set(state => ({ chatHistory: [...state.chatHistory, msg] })),
-  clearChatHistory: () => set({
-    chatHistory: [{ 
+  clearChatHistory: () => {
+    activeBuild?.abort()
+    activeBuild = undefined
+    set({ buildupPipelineStage: 0, chatHistory: [{ 
       role: 'assistant', 
       content: "👋 **Welcome to AlgoRush AI Quant Copilot.**\n\nI am your institutional quantitative architect. You can ask me any question about trading concepts, indicator mathematics, market conditions, or risk frameworks—or describe a trading strategy in natural language, and I will compile it into an executable visual flowchart algorithm with live backtesting.",
       metadata: {
@@ -543,8 +616,8 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
         modelUsed: 'AlgoRush Copilot',
         reasoning: 'Calibrated for institutional algorithmic compilation, multi-factor risk audits, and high-frequency strategy formulation.'
       }
-    }]
-  }),
+    }] })
+  },
 
   validateGraph: (): GraphValidationResult => {
     const { nodes, edges } = get()
@@ -560,20 +633,44 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
     if (conditionNodes.length === 0) {
       warnings.push("No entry/exit condition blocks connected.")
     }
+    const strategy = compileStrategyGraph(nodes, edges, null, get().allocation)
+    const { riskParameters: risk, oppositeSide, logicGates = [] } = strategy
+    if (conditionNodes.length > 0 && strategy.entryConditions.length === 0) {
+      errors.push(oppositeSide ? "Add an entry rule for the main direction, not only the opposite one." : "Connect an entry rule to the start node.")
+    }
+    if (oppositeSide && oppositeSide.entryConditions.length === 0) {
+      errors.push("The opposite direction has exit rules but no entry rule.")
+    }
+    if (oppositeSide && (strategy.action.orderType ?? 'MARKET') !== 'MARKET') {
+      errors.push("Trading both directions needs market orders.")
+    }
+    const stop = risk.stopLossPercentage ?? risk.stopLossAtrMultiple
+    if (risk.stopLossPercentage && risk.stopLossAtrMultiple) errors.push("Give the stop loss as a percentage or an ATR multiple, not both.")
+    if ([risk.takeProfitPercentage, risk.takeProfitAtrMultiple, risk.takeProfitRMultiple].filter(Boolean).length > 1) {
+      errors.push("Give the take profit in one unit, a percentage, an ATR multiple or an R multiple.")
+    }
+    if (risk.trailingStopPercentage && risk.trailingStopAtrMultiple) errors.push("Give the trailing stop as a percentage or an ATR multiple, not both.")
+    if (risk.takeProfitRMultiple && !stop) errors.push("An R-multiple target needs a stop loss.")
+    if ((risk.riskPerTradePct || strategy.action.quantityType === 'VOLATILITY_RISK_PCT') && !stop) {
+      errors.push("Risk-based position sizing needs a stop loss.")
+    }
+    const score = logicGates.find(gate => gate.operator === 'WEIGHTED_SCORE')
+    for (const rules of score ? [strategy.entryConditions, ...(oppositeSide ? [oppositeSide.entryConditions] : [])] : []) {
+      const scored = rules.filter(rule => !rule.required).length
+      if (rules.length > 0 && (score!.threshold ?? 2) > scored) {
+        errors.push(`The score gate needs ${score!.threshold ?? 2} matches, but only ${scored} rules are scored.`)
+      }
+    }
 
     const executeNodes = nodes.filter(n => n.type === 'executeNode')
     if (executeNodes.length === 0) {
       errors.push("Missing Execution node (BUY / SELL action required).")
     }
 
-    // Check for unconnected nodes
-    nodes.forEach(n => {
-      if (n.type !== 'triggerNode') {
-        const isConnected = edges.some(e => e.source === n.id || e.target === n.id)
-        if (!isConnected) {
-          warnings.push(`Node '${n.data.label || n.id}' is unconnected.`)
-        }
-      }
+    // Nodes that the start node cannot reach are left out of the compiled strategy.
+    const reachable = reachableNodeIds(nodes, edges)
+    if (triggerNode) nodes.forEach(n => {
+      if (!reachable.has(n.id)) warnings.push(`Node '${n.data.label || n.id}' is not connected to the start node, so it is ignored.`)
     })
 
     const riskNodes = nodes.filter(n => n.type === 'riskNode' || n.type === 'takeProfitLadderNode')
@@ -595,60 +692,6 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
     if (get().isAnimatingBuild) return;
     
     const { nodes, edges, strategyName, tradingPair, timeframe, allocation, strategyDSL } = get()
-    
-    const entryConditions: Condition[] = []
-    const exitConditions: Condition[] = []
-    const filters: NonNullable<StrategyDSL['filters']> = []
-    const logicGates: NonNullable<StrategyDSL['logicGates']> = []
-    const webhooks: NonNullable<StrategyDSL['webhooks']> = []
-    let action: StrategyDSL['action'] = { type: 'BUY', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: allocation }
-    let riskParams: StrategyDSL["riskParameters"] = {}
-
-    // Traverse graph from trigger nodes or process all connected nodes
-    const reachableNodeIds = new Set<string>()
-    const queue = nodes.filter(n => n.type === 'triggerNode').map(n => n.id)
-    
-    while (queue.length > 0) {
-      const currentId = queue.shift()!
-      if (!reachableNodeIds.has(currentId)) {
-        reachableNodeIds.add(currentId)
-        const outgoing = edges.filter(e => e.source === currentId).map(e => e.target)
-        queue.push(...outgoing)
-      }
-    }
-
-    const targetNodes = reachableNodeIds.size > 0 ? nodes.filter(n => reachableNodeIds.has(n.id)) : nodes
-
-    targetNodes.forEach(node => {
-      if (node.type === 'conditionNode' && node.data.dslCondition) {
-        const condition = { ...node.data.dslCondition, id: node.data.dslCondition.id ?? node.id }
-        if (['EXIT CONDITIONS', 'exit', 'risk'].includes(node.data.category)) {
-          exitConditions.push(condition)
-        } else {
-          entryConditions.push(condition)
-        }
-      }
-      if (node.type === 'logicGateNode' && node.data.dslGate) {
-        logicGates.push({ ...node.data.dslGate, id: node.data.dslGate.id ?? node.id })
-      }
-      if (node.type === 'filterNode' && node.data.dslFilter) {
-        filters.push(node.data.dslFilter)
-      }
-      if (node.type === 'takeProfitLadderNode' && node.data.dslLadder) {
-        riskParams.takeProfitLadder = node.data.dslLadder
-      }
-      if (node.type === 'webhookNode' && node.data.dslWebhook) {
-        webhooks.push(node.data.dslWebhook)
-      }
-      if (node.type === 'executeNode' && node.data.dslAction) {
-        action = { ...node.data.dslAction }
-
-      }
-      if (node.type === 'riskNode' && node.data.dslRisk) {
-        riskParams = { ...riskParams, ...node.data.dslRisk }
-      }
-    })
-
     const newDsl: StrategyDSL = {
       id: strategyDSL?.id,
       name: strategyName,
@@ -659,209 +702,20 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
           ...(strategyDSL?.instruments.slice(1) ?? [])],
       timeframe: strategyDSL && strategyDSL.timeframe === undefined && timeframe === '15m'
         ? undefined : timeframe as StrategyDSL['timeframe'],
-      entryConditions,
-      exitConditions: compiledOptionalBlocks(exitConditions, strategyDSL?.exitConditions),
-      action,
-      riskParameters: riskParams,
-      filters: compiledOptionalBlocks(filters, strategyDSL?.filters),
-      webhooks: compiledOptionalBlocks(webhooks, strategyDSL?.webhooks),
-      logicGates: compiledOptionalBlocks(logicGates, strategyDSL?.logicGates),
+      ...compileStrategyGraph(nodes, edges, strategyDSL, allocation),
     }
 
     set({ strategyDSL: newDsl, backtestResult: null, backtestHistory: null, backtestError: null })
   },
 
   loadPresetTemplate: (templateId: string) => {
-    let presetNodes: Node[] = []
-    let presetEdges: Edge[] = []
-    let name = "Custom Strategy"
-    let pair = "BTC/USDT"
-    let tf = "15m"
-
-    if (templateId === "triple_ema") {
-      name = "Institutional 3-Tier Multi-Timeframe Confluence"
-      pair = "BTC/USDT"
-      tf = "15m"
-      presetNodes = [
-        { id: 'start', type: 'triggerNode', position: { x: 300, y: 30 }, data: { label: 'Real-Time Tick Stream' } },
-        { id: 'trend-4h', type: 'conditionNode', position: { x: 0, y: 170 }, data: { category: 'ENTRY CONDITIONS', label: '4h Trend Filter (50 > 200 EMA)', dslCondition: { left: { type: 'EMA', timeframe: '4h', parameters: { period: 50 } }, comparator: 'GREATER_THAN', right: { type: 'EMA', timeframe: '4h', parameters: { period: 200 } }, logicalOperator: 'AND' } } },
-        { id: 'vwap-1h', type: 'conditionNode', position: { x: 300, y: 170 }, data: { category: 'ENTRY CONDITIONS', label: '1h Price > VWAP Confluence', dslCondition: { left: { type: 'PRICE', timeframe: '1h' }, comparator: 'GREATER_THAN', right: { type: 'VWAP', timeframe: '1h' }, logicalOperator: 'AND' } } },
-        { id: 'pullback-15m', type: 'conditionNode', position: { x: 600, y: 170 }, data: { category: 'ENTRY CONDITIONS', label: '15m RSI Pullback (< 38)', dslCondition: { left: { type: 'RSI', timeframe: '15m', parameters: { period: 14 } }, comparator: 'LESS_THAN', right: 38, logicalOperator: 'AND' } } },
-        { id: 'gate-confluence', type: 'logicGateNode', position: { x: 300, y: 310 }, data: { label: 'Confluence AND Gate (All 3 Valid)', dslGate: { operator: 'ALL_TRUE', threshold: 3 } } },
-        { id: 'filter-session', type: 'filterNode', position: { x: 300, y: 450 }, data: { label: 'London & NY Sessions Only', dslFilter: { sessions: ['LONDON', 'NEW_YORK'], daysOfWeek: [1, 2, 3, 4, 5], minVolatilityATR: 1.2 } } },
-        { id: 'exec-buy', type: 'executeNode', position: { x: 300, y: 590 }, data: { label: 'Limit Long (35% Alloc, 5x Lev)', dslAction: { type: 'BUY', orderType: 'LIMIT', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 35, leverage: 5 } } },
-        { id: 'ladder-tp', type: 'takeProfitLadderNode', position: { x: 300, y: 730 }, data: { label: '3-Tier Staged Profit Taking', dslLadder: [{ targetPercentage: 2.5, allocationPercentage: 50, moveToBreakEven: true }, { targetPercentage: 5.0, allocationPercentage: 30 }, { targetPercentage: 8.5, allocationPercentage: 20, trailingStopPct: 1.8 }] } },
-        { id: 'risk-guard', type: 'riskNode', position: { x: 300, y: 870 }, data: { label: 'Dynamic ATR Guard (SL 2.2% / MaxDD 5%)', dslRisk: { stopLossPercentage: 2.2, takeProfitPercentage: 8.5, trailingStopPercentage: 1.8, maxDailyDrawdownPct: 5.0, leverage: 5 } } },
-        { id: 'webhook-alert', type: 'webhookNode', position: { x: 300, y: 1010 }, data: { label: 'Discord Execution Dispatcher', dslWebhook: { channel: 'DISCORD', triggerEvents: ['ORDER_FILLED', 'SL_HIT', 'TP_HIT'] } } },
-      ]
-      presetEdges = [
-        { id: 'e1', source: 'start', target: 'trend-4h', animated: true },
-        { id: 'e2', source: 'start', target: 'vwap-1h', animated: true },
-        { id: 'e3', source: 'start', target: 'pullback-15m', animated: true },
-        { id: 'e4', source: 'trend-4h', target: 'gate-confluence', animated: true },
-        { id: 'e5', source: 'vwap-1h', target: 'gate-confluence', animated: true },
-        { id: 'e6', source: 'pullback-15m', target: 'gate-confluence', animated: true },
-        { id: 'e7', source: 'gate-confluence', target: 'filter-session', animated: true },
-        { id: 'e8', source: 'filter-session', target: 'exec-buy', animated: true },
-        { id: 'e9', source: 'exec-buy', target: 'ladder-tp', animated: true },
-        { id: 'e10', source: 'ladder-tp', target: 'risk-guard', animated: true },
-        { id: 'e11', source: 'risk-guard', target: 'webhook-alert', animated: true },
-      ]
-    } else if (templateId === "bollinger_squeeze") {
-      name = "Bollinger Squeeze Mean Reversion with Staged TP"
-      pair = "ETH/USDT"
-      tf = "15m"
-      presetNodes = [
-        { id: 'start', type: 'triggerNode', position: { x: 300, y: 40 }, data: { label: '15m Candle Stream' } },
-        { id: 'entry-bb', type: 'conditionNode', position: { x: 120, y: 170 }, data: { category: 'ENTRY CONDITIONS', label: 'Price Pierces Lower BB', dslCondition: { left: { type: 'PRICE', timeframe: '15m' }, comparator: 'LESS_THAN', right: { type: 'BOLLINGER_LOWER', timeframe: '15m', parameters: { period: 20, multiplier: 2.0 } }, logicalOperator: 'AND' } } },
-        { id: 'entry-rsi', type: 'conditionNode', position: { x: 480, y: 170 }, data: { category: 'ENTRY CONDITIONS', label: 'RSI < 30 Confirmation', dslCondition: { left: { type: 'RSI', timeframe: '15m', parameters: { period: 14 } }, comparator: 'LESS_THAN', right: 30, logicalOperator: 'AND' } } },
-        { id: 'gate-bb', type: 'logicGateNode', position: { x: 300, y: 310 }, data: { label: 'Confluence AND Gate', dslGate: { operator: 'ALL_TRUE', threshold: 2 } } },
-        { id: 'exec-long', type: 'executeNode', position: { x: 300, y: 450 }, data: { label: 'Limit Buy (40% Alloc, 3x Lev)', dslAction: { type: 'BUY', orderType: 'LIMIT', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 40, leverage: 3 } } },
-        { id: 'ladder-tp', type: 'takeProfitLadderNode', position: { x: 300, y: 590 }, data: { label: 'Staged Scaling (TP1 + BE, TP2, TP3)', dslLadder: [{ targetPercentage: 2.0, allocationPercentage: 50, moveToBreakEven: true }, { targetPercentage: 4.5, allocationPercentage: 30 }, { targetPercentage: 7.0, allocationPercentage: 20, trailingStopPct: 1.5 }] } },
-        { id: 'risk-guard', type: 'riskNode', position: { x: 300, y: 730 }, data: { label: 'ATR Risk Stop (SL 2.0% / Trail 1.5%)', dslRisk: { stopLossPercentage: 2.0, takeProfitPercentage: 7.0, trailingStopPercentage: 1.5, leverage: 3 } } },
-        { id: 'webhook-alert', type: 'webhookNode', position: { x: 300, y: 870 }, data: { label: 'Discord Fill & Target Alert', dslWebhook: { channel: 'DISCORD', triggerEvents: ['ORDER_FILLED', 'TP_HIT'] } } },
-      ]
-      presetEdges = [
-        { id: 'e1', source: 'start', target: 'entry-bb', animated: true },
-        { id: 'e2', source: 'start', target: 'entry-rsi', animated: true },
-        { id: 'e3', source: 'entry-bb', target: 'gate-bb', animated: true },
-        { id: 'e4', source: 'entry-rsi', target: 'gate-bb', animated: true },
-        { id: 'e5', source: 'gate-bb', target: 'exec-long', animated: true },
-        { id: 'e6', source: 'exec-long', target: 'ladder-tp', animated: true },
-        { id: 'e7', source: 'ladder-tp', target: 'risk-guard', animated: true },
-        { id: 'e8', source: 'risk-guard', target: 'webhook-alert', animated: true },
-      ]
-    } else if (templateId === "basis_arbitrage") {
-      name = "Delta-Neutral Spot-Futures Basis Funding Arbitrage"
-      pair = "SOL/USDT"
-      tf = "1h"
-      presetNodes = [
-        { id: 'start', type: 'triggerNode', position: { x: 300, y: 40 }, data: { label: 'Hourly Funding Check' } },
-        { id: 'entry-funding', type: 'conditionNode', position: { x: 120, y: 170 }, data: { category: 'ENTRY CONDITIONS', label: 'Perp Funding Rate > 0.035%', dslCondition: { left: { type: 'FUNDING_RATE' }, comparator: 'GREATER_THAN', right: 0.00035, logicalOperator: 'AND' } } },
-        { id: 'entry-spread', type: 'conditionNode', position: { x: 480, y: 170 }, data: { category: 'ENTRY CONDITIONS', label: 'Basis Spread > 0.40%', dslCondition: { left: { type: 'PRICE' }, comparator: 'GREATER_THAN', right: 0.004, logicalOperator: 'AND' } } },
-        { id: 'gate-arb', type: 'logicGateNode', position: { x: 300, y: 310 }, data: { label: 'Arbitrage Confluence Gate', dslGate: { operator: 'ALL_TRUE' } } },
-        { id: 'exec-arb', type: 'executeNode', position: { x: 300, y: 450 }, data: { label: 'Delta-Neutral Cash & Carry (50%)', dslAction: { type: 'BUY', orderType: 'MARKET', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 50 } } },
-        { id: 'risk-arb', type: 'riskNode', position: { x: 300, y: 590 }, data: { label: 'Delta Drift Circuit Breaker (0.01)', dslRisk: { stopLossPercentage: 1.0, takeProfitPercentage: 10.0 } } },
-        { id: 'webhook-arb', type: 'webhookNode', position: { x: 300, y: 730 }, data: { label: 'Telegram Arb Dispatcher', dslWebhook: { channel: 'TELEGRAM', triggerEvents: ['ORDER_FILLED', 'SL_HIT'] } } },
-      ]
-      presetEdges = [
-        { id: 'e1', source: 'start', target: 'entry-funding', animated: true },
-        { id: 'e2', source: 'start', target: 'entry-spread', animated: true },
-        { id: 'e3', source: 'entry-funding', target: 'gate-arb', animated: true },
-        { id: 'e4', source: 'entry-spread', target: 'gate-arb', animated: true },
-        { id: 'e5', source: 'gate-arb', target: 'exec-arb', animated: true },
-        { id: 'e6', source: 'exec-arb', target: 'risk-arb', animated: true },
-        { id: 'e7', source: 'risk-arb', target: 'webhook-arb', animated: true },
-      ]
-    } else if (templateId === "volatility_grid" || templateId === "futures_grid") {
-      name = "Dynamic Volatility Grid & DCA Engine"
-      pair = "SOL/USDT"
-      tf = "15m"
-      presetNodes = [
-        { id: 'start', type: 'triggerNode', position: { x: 300, y: 40 }, data: { label: 'Tick Stream Scanner' } },
-        { id: 'filter-vol', type: 'filterNode', position: { x: 300, y: 170 }, data: { label: 'Volatility Regime (ATR > 1.5%)', dslFilter: { minVolatilityATR: 1.5, daysOfWeek: [1, 2, 3, 4, 5] } } },
-        { id: 'bb-break', type: 'conditionNode', position: { x: 300, y: 310 }, data: { category: 'ENTRY CONDITIONS', label: 'Lower BB Breakout Trigger', dslCondition: { left: { type: 'PRICE' }, comparator: 'LESS_THAN', right: { type: 'BOLLINGER_LOWER', parameters: { period: 20, multiplier: 2.0 } }, logicalOperator: 'AND' } } },
-        { id: 'exec-grid', type: 'executeNode', position: { x: 300, y: 450 }, data: { label: 'Grid Step Limit Order (25%)', dslAction: { type: 'BUY', orderType: 'GRID_LIMIT', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 25 } } },
-        { id: 'ladder-grid', type: 'takeProfitLadderNode', position: { x: 300, y: 590 }, data: { label: 'Dynamic Grid Ladder Exits', dslLadder: [{ targetPercentage: 1.5, allocationPercentage: 35 }, { targetPercentage: 3.0, allocationPercentage: 35 }, { targetPercentage: 5.0, allocationPercentage: 30 }] } },
-        { id: 'risk-grid', type: 'riskNode', position: { x: 300, y: 730 }, data: { label: 'Max Drawdown Guard (5%)', dslRisk: { stopLossPercentage: 4.0, takeProfitPercentage: 5.0, maxDailyDrawdownPct: 5.0 } } },
-      ]
-      presetEdges = [
-        { id: 'e1', source: 'start', target: 'filter-vol', animated: true },
-        { id: 'e2', source: 'filter-vol', target: 'bb-break', animated: true },
-        { id: 'e3', source: 'bb-break', target: 'exec-grid', animated: true },
-        { id: 'e4', source: 'exec-grid', target: 'ladder-grid', animated: true },
-        { id: 'e5', source: 'ladder-grid', target: 'risk-grid', animated: true },
-      ]
-    } else if (templateId === "pairs_trading") {
-      name = "Statistical Pairs Cointegration Alpha (BTC/ETH)"
-      pair = "ETH/USDT"
-      tf = "15m"
-      presetNodes = [
-        { id: 'start', type: 'triggerNode', position: { x: 300, y: 40 }, data: { label: '15m Spread Monitor' } },
-        { id: 'zscore-cond', type: 'conditionNode', position: { x: 120, y: 170 }, data: { category: 'ENTRY CONDITIONS', label: 'Z-Score Spread < -2.10', dslCondition: { left: { type: 'PRICE' }, comparator: 'LESS_THAN', right: 0.052, logicalOperator: 'AND' } } },
-        { id: 'filter-vol', type: 'filterNode', position: { x: 480, y: 170 }, data: { label: 'Volume Liquidity Gate', dslFilter: { minVolatilityATR: 1.0, daysOfWeek: [1, 2, 3, 4, 5] } } },
-        { id: 'gate-pair', type: 'logicGateNode', position: { x: 300, y: 310 }, data: { label: 'Pair Entry Confluence', dslGate: { operator: 'ALL_TRUE' } } },
-        { id: 'exec-pair', type: 'executeNode', position: { x: 300, y: 450 }, data: { label: 'Long Spread (Hedge Ratio 1.42)', dslAction: { type: 'BUY', orderType: 'LIMIT', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 30 } } },
-        { id: 'risk-pair', type: 'riskNode', position: { x: 300, y: 590 }, data: { label: 'Cointegration Break Guard (2.5%)', dslRisk: { stopLossPercentage: 2.5, takeProfitPercentage: 5.0 } } },
-      ]
-      presetEdges = [
-        { id: 'e1', source: 'start', target: 'zscore-cond', animated: true },
-        { id: 'e2', source: 'start', target: 'filter-vol', animated: true },
-        { id: 'e3', source: 'zscore-cond', target: 'gate-pair', animated: true },
-        { id: 'e4', source: 'filter-vol', target: 'gate-pair', animated: true },
-        { id: 'e5', source: 'gate-pair', target: 'exec-pair', animated: true },
-        { id: 'e6', source: 'exec-pair', target: 'risk-pair', animated: true },
-      ]
-    } else if (templateId === "order_flow") {
-      name = "High-Frequency Order Flow Imbalance Scalper"
-      pair = "BTC/USDT"
-      tf = "1m"
-      presetNodes = [
-        { id: 'start', type: 'triggerNode', position: { x: 300, y: 40 }, data: { label: 'Tick Stream Scanner' } },
-        { id: 'imbalance', type: 'conditionNode', position: { x: 120, y: 170 }, data: { category: 'ENTRY CONDITIONS', label: 'Orderbook Imbalance > 1.8', dslCondition: { left: { type: 'ORDERBOOK_IMBALANCE' }, comparator: 'GREATER_THAN', right: 1.8, logicalOperator: 'AND' } } },
-        { id: 'vwap-fast', type: 'conditionNode', position: { x: 480, y: 170 }, data: { category: 'ENTRY CONDITIONS', label: '1m Price > VWAP', dslCondition: { left: { type: 'PRICE', timeframe: '1m' }, comparator: 'GREATER_THAN', right: { type: 'VWAP', timeframe: '1m' }, logicalOperator: 'AND' } } },
-        { id: 'gate-flow', type: 'logicGateNode', position: { x: 300, y: 310 }, data: { label: 'HFT Confluence Gate', dslGate: { operator: 'ALL_TRUE' } } },
-        { id: 'exec-snap', type: 'executeNode', position: { x: 300, y: 450 }, data: { label: 'Fast Taker Long (20%, 10x Lev)', dslAction: { type: 'BUY', orderType: 'MARKET', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 20, leverage: 10 } } },
-        { id: 'ladder-scalp', type: 'takeProfitLadderNode', position: { x: 300, y: 590 }, data: { label: 'Micro-Scalp TP Ladder', dslLadder: [{ targetPercentage: 1.0, allocationPercentage: 60, moveToBreakEven: true }, { targetPercentage: 2.0, allocationPercentage: 40, trailingStopPct: 0.8 }] } },
-        { id: 'risk-micro', type: 'riskNode', position: { x: 300, y: 730 }, data: { label: 'Ultra-Tight SL (0.8% / 10x Lev)', dslRisk: { stopLossPercentage: 0.8, takeProfitPercentage: 2.0, leverage: 10 } } },
-        { id: 'webhook-flow', type: 'webhookNode', position: { x: 300, y: 870 }, data: { label: 'Telegram HFT Alert Dispatcher', dslWebhook: { channel: 'TELEGRAM', triggerEvents: ['ORDER_FILLED', 'SL_HIT'] } } },
-      ]
-      presetEdges = [
-        { id: 'e1', source: 'start', target: 'imbalance', animated: true },
-        { id: 'e2', source: 'start', target: 'vwap-fast', animated: true },
-        { id: 'e3', source: 'imbalance', target: 'gate-flow', animated: true },
-        { id: 'e4', source: 'vwap-fast', target: 'gate-flow', animated: true },
-        { id: 'e5', source: 'gate-flow', target: 'exec-snap', animated: true },
-        { id: 'e6', source: 'exec-snap', target: 'ladder-scalp', animated: true },
-        { id: 'e7', source: 'ladder-scalp', target: 'risk-micro', animated: true },
-        { id: 'e8', source: 'risk-micro', target: 'webhook-flow', animated: true },
-      ]
-    } else if (templateId === "golden_cross") {
-      name = "Binance Futures Golden Cross (50/200 EMA)"
-      pair = "BTC/USDT"
-      tf = "1h"
-      presetNodes = [
-        { id: 'start', type: 'triggerNode', position: { x: 250, y: 40 }, data: { label: 'Strategy Start' } },
-        { id: 'entry-ema', type: 'conditionNode', position: { x: 250, y: 260 }, data: { category: 'ENTRY CONDITIONS', label: 'EMA Golden Cross', dslCondition: { left: { type: 'EMA', timeframe: '1h', parameters: { period: 50 } }, comparator: 'CROSSES_ABOVE', right: { type: 'EMA', timeframe: '1h', parameters: { period: 200 } }, logicalOperator: 'AND' } } },
-        { id: 'exec-buy', type: 'executeNode', position: { x: 250, y: 560 }, data: { label: 'Buy Long (50% Account)', dslAction: { type: 'BUY', orderType: 'MARKET', quantityType: 'PERCENT_OF_ACCOUNT', quantityValue: 50 } } },
-        { id: 'exit-rsi', type: 'conditionNode', position: { x: 250, y: 840 }, data: { category: 'EXIT CONDITIONS', label: 'Exit RSI Overbought (>75)', dslCondition: { left: { type: 'RSI', parameters: { period: 14 } }, comparator: 'GREATER_THAN', right: 75, logicalOperator: 'OR' } } },
-        { id: 'risk-guard', type: 'riskNode', position: { x: 250, y: 1140 }, data: { label: 'Risk Guard (3% SL / 6% TP)', dslRisk: { stopLossPercentage: 3.0, takeProfitPercentage: 6.0, trailingStopPercentage: 1.5 } } },
-      ]
-      presetEdges = [
-        { id: 'e1', source: 'start', target: 'entry-ema', animated: true },
-        { id: 'e2', source: 'entry-ema', target: 'exec-buy', animated: true },
-        { id: 'e3', source: 'exec-buy', target: 'exit-rsi', animated: true },
-        { id: 'e4', source: 'exit-rsi', target: 'risk-guard', animated: true },
-      ]
-    } else if (templateId === "rsi_oversold") {
-      name = "ETH Volatility RSI Reversion Scalper"
-      pair = "ETH/USDT"
-      tf = "5m"
-      presetNodes = [
-        { id: 'start', type: 'triggerNode', position: { x: 250, y: 40 }, data: { label: 'Strategy Start' } },
-        { id: 'entry-rsi', type: 'conditionNode', position: { x: 250, y: 260 }, data: { category: 'ENTRY CONDITIONS', label: 'RSI Oversold (<28)', dslCondition: { left: { type: 'RSI', timeframe: '5m', parameters: { period: 14 } }, comparator: 'LESS_THAN', right: 28, logicalOperator: 'AND' } } },
-        { id: 'exec-buy', type: 'executeNode', position: { x: 250, y: 560 }, data: { label: 'Buy (Half-Kelly Sizing)', dslAction: { type: 'BUY', orderType: 'MARKET', quantityType: 'KELLY_CRITERION', quantityValue: 0.5 } } },
-        { id: 'risk-tight', type: 'riskNode', position: { x: 250, y: 840 }, data: { label: 'Tight SL (1.5%) / TP (4.0%)', dslRisk: { stopLossPercentage: 1.5, takeProfitPercentage: 4.0 } } },
-      ]
-      presetEdges = [
-        { id: 'e1', source: 'start', target: 'entry-rsi', animated: true },
-        { id: 'e2', source: 'entry-rsi', target: 'exec-buy', animated: true },
-        { id: 'e3', source: 'exec-buy', target: 'risk-tight', animated: true },
-      ]
+    const preset = builderPreset(templateId)
+    if (!preset) {
+      toast.error('That preset is not available.')
+      return
     }
-
-    set({
-      strategyName: name,
-      tradingPair: pair,
-      timeframe: tf,
-      nodes: presetNodes,
-      edges: presetEdges,
-      history: [{ nodes: presetNodes, edges: presetEdges }],
-      historyIndex: 0,
-      backtestResult: null,
-    })
-    get().compileGraphToDSL()
-    toast.success(`Loaded strategy ${name}`)
+    get().updateStrategy(structuredClone(preset))
+    toast.success(`Loaded strategy ${preset.name}`)
   },
 
   loadStrategyIntoCanvas: (strategyInput) => {
@@ -871,15 +725,33 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
     toast.success(`Loaded strategy '${strategy.name}' into the canvas`)
   },
 
+  importStrategy: (file) => {
+    if (typeof file !== 'object' || file === null) return false
+    const { dsl, canvas } = file as { dsl?: unknown; canvas?: { nodes?: Node[]; edges?: Edge[] } }
+    const definition = dsl ?? ('entryConditions' in file ? file : undefined)
+    if (definition) get().loadStrategyIntoCanvas(definition)
+    if (!Array.isArray(canvas?.nodes) || !canvas.nodes.length) return definition !== undefined
+    const edges = Array.isArray(canvas.edges) ? canvas.edges : []
+    const strategy = get().strategyDSL
+    // The saved layout is used only while it describes the same strategy as the definition.
+    const compiled = compileStrategyGraph(canvas.nodes, edges, strategy, get().allocation)
+    if (definition && Object.entries(compiled).some(([key, value]) =>
+      JSON.stringify(value) !== JSON.stringify(strategy?.[key as keyof StrategyDSL]))) return true
+    const snapshot = { nodes: canvas.nodes, edges }
+    set({ ...snapshot, history: [snapshot], historyIndex: 0, selectedNodeId: null })
+    if (!definition) get().compileGraphToDSL()
+    return true
+  },
+
   autoLayoutNodes: () => {
     const { nodes } = get()
     const triggers = nodes.filter(n => n.type === 'triggerNode')
     const filters = nodes.filter(n => n.type === 'filterNode')
-    const entries = nodes.filter(n => n.type === 'conditionNode' && n.data?.category !== 'EXIT CONDITIONS')
+    const entries = nodes.filter(n => n.type === 'conditionNode' && !conditionRole(n.data?.category).includes('EXIT'))
     const logicGates = nodes.filter(n => n.type === 'logicGateNode')
     const execs = nodes.filter(n => n.type === 'executeNode')
     const ladders = nodes.filter(n => n.type === 'takeProfitLadderNode')
-    const exits = nodes.filter(n => n.type === 'conditionNode' && n.data?.category === 'EXIT CONDITIONS')
+    const exits = nodes.filter(n => n.type === 'conditionNode' && conditionRole(n.data?.category).includes('EXIT'))
     const risks = nodes.filter(n => n.type === 'riskNode')
     const webhooks = nodes.filter(n => n.type === 'webhookNode')
     const others = nodes.filter(n => !['triggerNode', 'filterNode', 'conditionNode', 'logicGateNode', 'executeNode', 'takeProfitLadderNode', 'riskNode', 'webhookNode'].includes(n.type || ''))
@@ -902,7 +774,7 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
       }
     })
 
-    set({ nodes: layoutedNodes })
+    set(state => replaceSnapshot(state, { nodes: layoutedNodes, edges: state.edges }))
     toast.success("✨ Nodes aligned hierarchically in DAG layout!")
   },
 
@@ -916,7 +788,7 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
       history: [{ nodes: cleanNodes, edges: [] }],
       historyIndex: 0,
       selectedNodeId: null,
-      backtestResult: null,
+      strategyDSL: null,
     })
     get().compileGraphToDSL()
     toast.info("Canvas cleared")
@@ -931,6 +803,7 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
   setTradingPair: (tradingPair) => {
     set({ tradingPair })
     get().compileGraphToDSL()
+    relabelTrigger()
   },
   setTimeframe: (timeframe) => {
     const parsed = TimeframeSchema.safeParse(timeframe)
@@ -938,14 +811,19 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
     const strategy = get().strategyDSL
     set({ timeframe: parsed.data, strategyDSL: strategy ? { ...strategy, timeframe: parsed.data } : null })
     get().compileGraphToDSL()
+    relabelTrigger()
   },
   setAllocation: (allocation) => {
     set(state => ({
       allocation,
-      nodes: state.nodes.map(node =>
-        node.type === 'executeNode' && node.data.dslAction?.quantityType === 'PERCENT_OF_ACCOUNT'
-          ? { ...node, data: { ...node.data, dslAction: { ...node.data.dslAction, quantityValue: allocation } } }
-          : node),
+      ...replaceSnapshot(state, {
+        edges: state.edges,
+        nodes: state.nodes.map(node => {
+          if (node.type !== 'executeNode' || node.data.dslAction?.quantityType !== 'PERCENT_OF_ACCOUNT') return node
+          const dslAction = { ...node.data.dslAction, quantityValue: allocation }
+          return { ...node, data: { ...node.data, dslAction, label: executionLabel(dslAction) } }
+        }),
+      }),
     }))
     get().compileGraphToDSL()
   },
@@ -955,7 +833,7 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
   backtestCapital: 10000,
   backtestDays: 90,
   backtestSlippage: 0.03,
-  backtestFeeRate: 0.05,
+  backtestFeeRate: 0.1,
   backtestBenchmark: 'BTC/USDT',
   setBacktestConfig: (config) => set(state => ({
     backtestCapital: config.capital ?? state.backtestCapital,
@@ -1006,7 +884,7 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
     const promise = (async () => {
       try {
         const market = await (historicalMarket?.key === marketKey ? historicalMarket.data
-          : loadHistoricalMarket(strategyDSL, config, AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)])))
+          : loadHistoricalMarket(strategyDSL, config, AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])))
         if (controller.signal.aborted || get().strategyDSL !== strategyDSL) return null
         historicalMarket = { key: marketKey, data: market }
         const result = simulateHistoricalMarket(strategyDSL, config, market)
@@ -1041,24 +919,22 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
     const text = textToParse.trim()
     const { aiModel, claudeApiKey, groqApiKey, geminiApiKey, strategyDSL, chatHistory, addChatMessage,
       buildupPipelineStage } = get()
-    if (!text || buildupPipelineStage > 0) return false
-
-    if (chatHistory.at(-1)?.role === 'user' && chatHistory.at(-1)?.content === text &&
-        /\b(backtest|simulate|simulation|re-run)\b/i.test(text)) {
-      const pending = backtestRequest?.promise
-      const result = pending ? await pending : get().backtestResult
-      const coverage = get().backtestHistory
-      const content = result && coverage
-        ? `Historical backtest used ${coverage.candleCount.toLocaleString()} closed Binance Spot ${coverage.timeframe} candles. Return ${result.metrics.totalReturn}, drawdown ${result.metrics.maxDrawdown}, ${result.metrics.totalTrades} trades.`
-        : get().backtestError ?? 'Run the historical backtest again with a valid strategy.'
-      addChatMessage({ role: 'assistant', content, metadata: { strategy: strategyDSL ?? undefined, backtestResult: result ?? undefined } })
+    if (!text) return false
+    if (buildupPipelineStage > 0) {
+      toast.info('The previous request is still being built. Send this one when it finishes.')
       return false
     }
 
     const { isAuthenticated, user } = useAuthStore.getState()
     const learning = getBuilderLearningStorage(isAuthenticated ? user?.email ?? null : null)
+    const build = new AbortController()
+    activeBuild = build
+    const request: ChatMessage = { role: 'user', content: text }
+    // Resetting the chat or signing in as someone else abandons the request.
+    const isCurrent = () => activeBuild === build && get().chatHistory.includes(request)
+    const pendingStrategy = openClarification(chatHistory)
     set({ buildupPipelineStage: 1 })
-    addChatMessage({ role: 'user', content: text })
+    addChatMessage(request)
     try {
       const response = await fetch('/api/parse-strategy', {
         method: 'POST',
@@ -1073,12 +949,16 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
           model: aiModel,
           currentStrategy: strategyDSL,
           builderLearning: learning.read(),
-          pendingStrategy: chatHistory.at(-1)?.metadata?.pendingStrategy,
-          chatHistory: chatHistory.map(({ role, content }) => ({ role, content })).slice(-10),
+          pendingStrategy,
+          chatHistory: chatHistory.filter(message => !message.metadata?.failed)
+            .map(({ role, content }) => ({ role, content })).slice(-10),
         }),
+        signal: AbortSignal.any([build.signal, AbortSignal.timeout(60_000)]),
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'The strategy compiler is unavailable.')
+      const data = await response.json().catch(() => null)
+      if (!isCurrent()) return false
+      if (!response.ok) throw new Error(describeBuildFailure(response.status, data?.error, response.headers.get('Retry-After')))
+      if (!data) throw new Error('The strategy compiler returned an unreadable answer. Try again.')
       const metadata: ChatMessage['metadata'] = {
         isAi: data.isAi,
         modelUsed: data.modelUsed || 'AlgoRush Copilot',
@@ -1090,23 +970,30 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
         verificationAudit: data.verificationAudit,
       }
       if (data.status === 'CONVERSATIONAL' || data.status === 'NEEDS_CLARIFICATION') {
-        if (data.status === 'NEEDS_CLARIFICATION') learning.update(memory => learnBuilderLessons(memory, data.learningFeedback))
         const content = data.clarificationMessage || data.conversationalResponse || 'Add details to continue building the strategy.'
+        if (data.status === 'NEEDS_CLARIFICATION') {
+          learning.update(memory => learnBuilderLessons(memory, data.learningFeedback))
+          toast.info(content)
+        }
         addChatMessage({ role: 'assistant', content, metadata })
         return false
       }
       if (data.status !== 'SUCCESS') throw new Error('The compiler returned an unexpected response.')
       const checked = StrategyDSLSchema.safeParse(data.strategy)
       if (!checked.success) throw new Error('The compiler returned an invalid strategy.')
+      if (JSON.stringify(get().strategyDSL) !== JSON.stringify(strategyDSL)) {
+        throw new Error('You changed the strategy while this request was running, so your version was kept. Send the request again to apply it to the current strategy.')
+      }
       learning.update(memory => learnBuilderLessons(memory, data.learningFeedback))
       const strategy = checked.data
       set({ buildupPipelineStage: 3 })
       get().updateStrategy(strategy)
       set({ buildupPipelineStage: 5 })
       const backtestResult = await get().runHistoricalBacktest()
-      if (get().strategyDSL !== strategy) return false
-      learning.update(memory => learnBuilderOutcome(memory, strategy, backtestResult, strategyDSL, text))
-      const backtestError = get().backtestError ?? undefined
+      if (!isCurrent()) return false
+      const edited = get().strategyDSL !== strategy
+      if (!edited) learning.update(memory => learnBuilderOutcome(memory, strategy, backtestResult, strategyDSL, text))
+      const backtestError = edited ? 'The strategy was edited while its backtest was running. Run the backtest again.' : get().backtestError ?? undefined
       const coverage = backtestResult?.history
       const historicalNote = coverage
         ? `Historical simulation covered ${coverage.candleCount.toLocaleString()} closed Binance Spot ${coverage.timeframe} candles from ${new Date(coverage.from).toISOString()} to ${new Date(coverage.through).toISOString()}. Fees ${coverage.feeRate}% and slippage ${coverage.slippage}%.`
@@ -1125,25 +1012,38 @@ export const useBuilderStore = create<BuilderState>((set, get) => ({
         backtestError,
         timestamp: Date.now(),
       }
-      set({ lastBuildupReport: report, isBuildupHubOpen: true })
+      set({ lastBuildupReport: report, isBuildupHubOpen: !edited })
       const markets = strategy.instruments.map(instrument => instrument.symbol).join(', ')
-      const entryCount = strategy.entryConditions.length
-      const exitCount = strategy.exitConditions?.length ?? 0
+      const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
+      const opposite = strategy.oppositeSide
+      const mainSide = strategy.action.type === 'SELL' ? 'short' : 'long'
+      const oppositeName = mainSide === 'short' ? 'long' : 'short'
+      const rules = [
+        `${plural(strategy.entryConditions.length, `${opposite ? `${mainSide} ` : ''}entry rule`)} and ${plural(strategy.exitConditions?.length ?? 0, 'exit rule')}`,
+        opposite && `${plural(opposite.entryConditions.length, `${oppositeName} entry rule`)} and ${plural(opposite.exitConditions?.length ?? 0, 'exit rule')}`,
+      ].filter(Boolean).join(', plus ')
       const backtestNote = backtestError ? `\n\nHistorical backtest unavailable. ${backtestError}` : ''
       addChatMessage({
         role: 'assistant',
-        content: `### ${strategy.name}\n\n${strategy.description}\n\n**${strategy.action.type}** · ${markets} · ${strategy.timeframe ?? '15m'}\n\n${entryCount} entry rules and ${exitCount} exit rules are on the canvas.${backtestNote}`,
-        metadata: { ...metadata, reasoning, strategy, backtestResult: backtestResult ?? undefined },
+        content: `### ${strategy.name}\n\n${strategy.description}\n\n**${opposite ? 'LONG AND SHORT' : strategy.action.type}** · ${markets} · ${strategy.timeframe ?? '15m'}\n\nOn the canvas: ${rules}.${backtestNote}`,
+        metadata: { ...metadata, completesBuild: true, reasoning, strategy, backtestResult: backtestResult ?? undefined, backtestHistory: coverage },
       })
       toast.success(`Compiled ${strategy.name}`)
       return true
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'The strategy compiler is unavailable.'
-      addChatMessage({ role: 'assistant', content: message })
+      if (!isCurrent()) return false
+      const name = error instanceof Error ? error.name : ''
+      const message = name === 'TimeoutError' ? 'The strategy compiler took too long to answer. Try again.'
+        : error instanceof TypeError ? 'The strategy compiler could not be reached. Check your connection and try again.'
+        : error instanceof Error ? error.message : 'The strategy compiler is unavailable.'
+      addChatMessage({ role: 'assistant', content: `${message}\n\nYour current strategy was not changed.`, metadata: { failed: true } })
       toast.error(message)
       return false
     } finally {
-      set({ buildupPipelineStage: 0 })
+      if (activeBuild === build) {
+        activeBuild = undefined
+        set({ buildupPipelineStage: 0 })
+      }
     }
   },
 }))

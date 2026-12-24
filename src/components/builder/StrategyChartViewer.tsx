@@ -7,9 +7,11 @@ import {
   Area, AreaChart, BarChart, Bar, Cell, ComposedChart, ReferenceLine 
 } from 'recharts'
 import { 
-  runLocalBacktest, type OHLCV, type BacktestResult,
+  type OHLCV,
   calculateEMA, calculateRSI, calculateBollingerBands, calculateMACD
 } from '@/lib/backtester/engine'
+import { historySummary, loadHistoricalMarket, simulateHistoricalMarket, testedPeriod, type HistoricalBacktest } from '@/lib/builder/backtestHistory'
+import { strategyLines, type StrategyLine } from '@/lib/builder/chartIndicators'
 import { formatMarketPrice, spotVenues } from '@/lib/prices/marketQuote'
 import { ALL_ASSETS } from '@/lib/constants/assets'
 import { useSpotQuotes } from '@/lib/prices/useSpotQuotes'
@@ -59,15 +61,23 @@ interface ChartDataPoint {
   macd?: number
   macdSignal?: number
   macdHist?: number
-  tradeEvent?: {
-    side: 'BUY_LONG' | 'SELL_SHORT' | 'EXIT'
-    price: number
-    label: string
-    netPnl?: number
-    pnlPct?: number
-    reason?: string
-  }
+  tradeEvents?: TradeEvent[]
+  /** Values of the strategy's own indicators, by line key. */
+  lines?: Record<string, number | null>
 }
+
+interface TradeEvent {
+  side: 'BUY_LONG' | 'SELL_SHORT' | 'EXIT'
+  price: number
+  label: string
+  netPnl?: number
+  pnlPct?: number
+  reason: string
+}
+
+const lineColors = ['#e11d48', '#0891b2', '#7c3aed', '#ca8a04', '#16a34a', '#db2777', '#475569']
+const maxChartBacktestCandles = 5_000
+const exitLabels: Partial<Record<string, string>> = { TAKE_PROFIT: 'TP', STOP_LOSS: 'SL', TRAILING_STOP: 'TRAIL', END_OF_DATA: 'END' }
 
 /**
  * Institutional ZigZag indicator: connects swing highs and swing lows
@@ -161,17 +171,24 @@ export function StrategyChartViewer() {
   const [showEma200, setShowEma200] = React.useState<boolean>(false)
   const [showBollinger, setShowBollinger] = React.useState<boolean>(true)
   const [showTrades, setShowTrades] = React.useState<boolean>(true)
-  const [subChartType, setSubChartType] = React.useState<'rsi' | 'volume' | 'macd'>('rsi')
+  const [showStrategyLines, setShowStrategyLines] = React.useState<boolean>(true)
+  const [subChartType, setSubChartType] = React.useState<string>('rsi')
   const [isBlotterOpen, setIsBlotterOpen] = React.useState<boolean>(true)
   const [isSimulating, setIsSimulating] = React.useState<boolean>(false)
   const [isLiveActive, setIsLiveActive] = React.useState<boolean>(true)
   const [chartMode, setChartMode] = React.useState<'area' | 'bar'>('area')
 
   // Chart dataset and backtest state
-  const [chartSnapshot, setChartSnapshot] = React.useState<{ key: string; data: ChartDataPoint[]; backtest: BacktestResult | null }>()
+  const [chartSnapshot, setChartSnapshot] = React.useState<{ key: string; data: ChartDataPoint[]; lines: StrategyLine[]; backtest: HistoricalBacktest | null; issue?: string }>()
   const chartKey = `${tradingPair}:${timeframe}`
   const chartData = chartSnapshot?.key === chartKey ? chartSnapshot.data : []
   const backtestStats = chartSnapshot?.key === chartKey ? chartSnapshot.backtest : null
+  const backtestIssue = chartSnapshot?.key === chartKey ? chartSnapshot.issue : undefined
+  const lines = chartSnapshot?.key === chartKey ? chartSnapshot.lines : []
+  const priceLines = showStrategyLines ? lines.filter(line => line.pane === 'price') : []
+  const ownLines = lines.filter(line => line.pane === 'own')
+  const ownLine = ownLines.find(line => line.key === subChartType)
+  const pane = ownLine || ['volume', 'macd'].includes(subChartType) ? subChartType : 'rsi'
   const { ticker } = useSpotQuotes(tradingPair, isLiveActive)
   const priceChange = ticker?.change24h
   const venue = ticker?.source
@@ -183,12 +200,35 @@ export function StrategyChartViewer() {
     try {
       const parsed = TimeframeSchema.safeParse(timeframe)
       if (!parsed.success) throw new Error('Invalid chart interval')
-      const limit = Math.min(1000, Math.max(80, Math.ceil(lookbackDays * intervalMs['1d'] / intervalMs[parsed.data])))
-      const query = new URLSearchParams({ symbol: tradingPair, interval: timeframe, limit: String(limit) })
-      if (venue) query.set('source', venue)
-      const response = await fetch('/api/klines?' + query, { signal: AbortSignal.timeout(12_000), cache: 'no-store' })
-      if (!response.ok) throw new Error('Live chart data unavailable')
-      const { candles: ohlcv } = await response.json() as { candles: OHLCV[] }
+      const duration = intervalMs[parsed.data]
+
+      // The strategy's trades and indicators come from the same history as every other backtest.
+      let backtest: HistoricalBacktest | null = null
+      let issue: string | undefined
+      let ohlcv: OHLCV[] | undefined
+      let strategySeries: StrategyLine[] = []
+      if (strategyDSL?.instruments[0]?.symbol === tradingPair && strategyDSL.entryConditions.length) {
+        try {
+          const days = Math.min(lookbackDays, maxChartBacktestCandles * duration / intervalMs['1d'])
+          const config = { capital: 10_000, days, slippage: 0.03, feeRate: 0.1, benchmark: '' }
+          const market = await loadHistoricalMarket(strategyDSL, config, AbortSignal.timeout(30_000))
+          if (requestId !== requestVersion.current) return
+          ohlcv = market.bars
+          strategySeries = strategyLines(strategyDSL, market.bars, market.series)
+          backtest = simulateHistoricalMarket(strategyDSL, config, market)
+          backtest.history.requestedDays = lookbackDays
+        } catch (error: unknown) {
+          issue = error instanceof Error ? error.message : 'The strategy could not be backtested.'
+        }
+      }
+      if (!ohlcv) {
+        const limit = Math.min(1000, Math.max(80, Math.ceil(lookbackDays * intervalMs['1d'] / duration)))
+        const query = new URLSearchParams({ symbol: tradingPair, interval: timeframe, limit: String(limit) })
+        if (venue) query.set('source', venue)
+        const response = await fetch('/api/klines?' + query, { signal: AbortSignal.timeout(12_000), cache: 'no-store' })
+        if (!response.ok) throw new Error('Live chart data unavailable')
+        ohlcv = (await response.json() as { candles: OHLCV[] }).candles
+      }
       if (requestId !== requestVersion.current) return
 
       const closes = ohlcv.map(d => d.close)
@@ -200,33 +240,20 @@ export function StrategyChartViewer() {
       const rsi = calculateRSI(closes, 14)
       const macd = calculateMACD(closes, 12, 26, 9)
 
-      // Run backtest on the real market candles if strategyDSL is present
-      let btResult: BacktestResult | null = null
-      const tradeMap = new Map<string, any>()
-      
-      if (strategyDSL?.instruments[0]?.symbol === tradingPair && strategyDSL.timeframe === timeframe) {
-        try {
-          btResult = runLocalBacktest(strategyDSL, ohlcv, 10_000, strategyDSL.action.leverage ?? 1, 0.05, 0.03, venue ? spotVenues[venue] + ' Spot' : 'Spot')
-          
-          btResult.trades.forEach(trade => {
-            tradeMap.set(trade.entryDate, {
-              side: trade.side,
-              price: trade.entryPrice,
-              label: trade.side === 'BUY_LONG' ? 'BUY ▲' : 'SELL ▼',
-              reason: 'ENTRY_SIGNAL'
-            })
-            tradeMap.set(trade.exitDate, {
-              side: 'EXIT',
-              price: trade.exitPrice,
-              label: `EXIT ${trade.reason === 'TAKE_PROFIT' ? 'TP' : trade.reason === 'STOP_LOSS' ? 'SL' : 'CLOSE'}`,
-              netPnl: trade.netPnl,
-              pnlPct: trade.pnlPercent,
-              reason: trade.reason
-            })
-          })
-        } catch (err) {
-          console.error("Backtest execution error on real candles in StrategyChartViewer:", err)
+      // A reversal closes one trade and opens another on the same candle, so each candle keeps a list.
+      const events = new Map<string, TradeEvent[]>()
+      const addEvent = (date: string, event: TradeEvent) => events.set(date, [...(events.get(date) ?? []), event])
+      const opened = new Set<string>()
+      for (const trade of backtest?.trades ?? []) {
+        const entry = `${trade.entryDate}:${trade.side}:${trade.entryPrice}`
+        if (!opened.has(entry)) {
+          opened.add(entry) // Partial exits of one position share a single entry.
+          addEvent(trade.entryDate, { side: trade.side === 'BUY_LONG' ? 'BUY_LONG' : 'SELL_SHORT', price: trade.entryPrice, label: trade.side === 'BUY_LONG' ? 'LONG ▲' : 'SHORT ▼', reason: 'ENTRY SIGNAL' })
         }
+        addEvent(trade.exitDate, {
+          side: 'EXIT', price: trade.exitPrice, label: `EXIT ${exitLabels[trade.reason] ?? 'CLOSE'}`,
+          netPnl: trade.netPnl, pnlPct: trade.pnlPercent, reason: trade.reason.replaceAll('_', ' '),
+        })
       }
 
       const compiled: ChartDataPoint[] = ohlcv.map((d, i) => ({
@@ -249,10 +276,11 @@ export function StrategyChartViewer() {
         macd: +macd.macdLine[i].toFixed(4),
         macdSignal: +macd.signalLine[i].toFixed(4),
         macdHist: +macd.histogram[i].toFixed(4),
-        tradeEvent: tradeMap.get(d.date)
+        tradeEvents: events.get(d.date),
+        lines: Object.fromEntries(strategySeries.map(line => [line.key, line.values[i]])),
       }))
 
-      setChartSnapshot({ key: chartKey, data: compiled.slice(-140), backtest: btResult })
+      setChartSnapshot({ key: chartKey, data: compiled.slice(-140), lines: strategySeries, backtest, issue })
       
     } catch {
       if (requestId === requestVersion.current) {
@@ -284,9 +312,8 @@ export function StrategyChartViewer() {
   const renderTradeMarkerDot = (props: any) => {
     if (!showTrades) return null
     const { cx, cy, payload } = props
-    if (!payload?.tradeEvent) return null
-
-    const event = payload.tradeEvent
+    const event: TradeEvent | undefined = payload?.tradeEvents?.at(-1)
+    if (!event) return null
     const isBuy = event.side === 'BUY_LONG'
     const isExit = event.side === 'EXIT'
     const isWin = (event.netPnl || 0) >= 0
@@ -381,36 +408,42 @@ export function StrategyChartViewer() {
               <span className="font-bold">{pt.rsi}</span>
             </div>
           )}
+          {lines.map((line, index) => pt.lines?.[line.key] != null && (
+            <div key={line.key} className="flex justify-between gap-3" style={{ color: lineColors[index % lineColors.length] }}>
+              <span>{line.label}:</span>
+              <span className="font-semibold">{line.pane === 'price' ? `$${formatCryptoPrice(pt.lines[line.key])}` : Number(pt.lines[line.key]!.toPrecision(5))}</span>
+            </div>
+          ))}
         </div>
 
         {/* Trade Execution Flag If Present */}
-        {pt.tradeEvent && (
-          <div className={`mt-2.5 p-2 rounded-lg border ${
-            pt.tradeEvent.side === 'BUY_LONG' 
+        {pt.tradeEvents?.map((event, eventIndex) => (
+          <div key={eventIndex} className={`mt-2.5 p-2 rounded-lg border ${
+            event.side === 'BUY_LONG' 
               ? (isWhite ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300')
-              : pt.tradeEvent.side === 'EXIT'
-              ? (pt.tradeEvent.netPnl || 0) >= 0 
+              : event.side === 'EXIT'
+              ? (event.netPnl || 0) >= 0 
                 ? (isWhite ? 'bg-sky-50 border-sky-300 text-sky-800' : 'bg-sky-950/60 border-sky-500/40 text-sky-300')
                 : (isWhite ? 'bg-rose-50 border-rose-300 text-rose-800' : 'bg-rose-950/60 border-rose-500/40 text-rose-300')
               : (isWhite ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-amber-950/60 border-amber-500/40 text-amber-300')
           }`}>
             <div className="flex items-center justify-between font-bold text-[11px]">
-              <span>⚡ {pt.tradeEvent.label}</span>
-              <span>${formatCryptoPrice(pt.tradeEvent.price)}</span>
+              <span>⚡ {event.label}</span>
+              <span>${formatCryptoPrice(event.price)}</span>
             </div>
-            {pt.tradeEvent.pnlPct !== undefined && (
+            {event.pnlPct !== undefined && (
               <div className="text-[10px] mt-1 flex justify-between font-mono">
                 <span>Realized PnL:</span>
-                <span className={`font-bold ${pt.tradeEvent.pnlPct >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                  {pt.tradeEvent.pnlPct >= 0 ? '+' : ''}{pt.tradeEvent.pnlPct}% (${pt.tradeEvent.netPnl?.toFixed(2)})
+                <span className={`font-bold ${event.pnlPct >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                  {event.pnlPct >= 0 ? '+' : ''}{event.pnlPct}% (${event.netPnl?.toFixed(2)})
                 </span>
               </div>
             )}
             <div className={`text-[9px] mt-0.5 ${isWhite ? 'text-slate-500' : 'text-slate-400'}`}>
-              Trigger: {pt.tradeEvent.reason || 'Confluence Rule'}
+              Trigger: {event.reason}
             </div>
           </div>
-        )}
+        ))}
       </div>
     )
   }
@@ -581,6 +614,21 @@ export function StrategyChartViewer() {
             <Zap className="h-3 w-3 text-emerald-600" />
             <span>Trades Overlay</span>
           </button>
+
+          {lines.length > 0 && (
+            <button
+              onClick={() => setShowStrategyLines(!showStrategyLines)}
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-mono font-bold border transition-all ${
+                showStrategyLines
+                  ? (isWhite ? 'bg-sky-100/70 border-sky-300 text-sky-800 shadow-xs' : 'bg-cyan-500/15 border-cyan-500/50 text-cyan-300')
+                  : (isWhite ? 'border-slate-200 bg-white text-slate-500 hover:text-slate-800' : 'border-slate-800 bg-slate-900/60 text-slate-500 hover:text-slate-300')
+              }`}
+              title={lines.map(line => line.label).join('\n')}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+              <span>Strategy Rules</span>
+            </button>
+          )}
         </div>
 
         {/* Right: Actions, Live Stream & Theme Switcher */}
@@ -684,7 +732,7 @@ export function StrategyChartViewer() {
           <div className="flex items-center gap-3">
             <span className={`font-bold flex items-center gap-1.5 ${isWhite ? 'text-slate-900' : 'text-slate-200'}`}>
               <Activity className="h-3.5 w-3.5 text-blue-600" />
-              <span>{strategyName || "Institutional Strategy"}</span>
+              <span>{strategyName || "Strategy"}</span>
             </span>
             <span className={isWhite ? 'text-slate-300' : 'text-slate-600'}>•</span>
             <span>
@@ -715,10 +763,10 @@ export function StrategyChartViewer() {
           </div>
 
           <div className="flex items-center gap-2">
-            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+            <span title={historySummary(backtestStats.history)} className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
               isWhite ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/30'
             }`}>
-              ✓ Verified Backtest
+              {testedPeriod(backtestStats.history)} of Binance Spot candles
             </span>
           </div>
         </div>
@@ -848,6 +896,19 @@ export function StrategyChartViewer() {
                 />
               )}
 
+              {/* Price-scale indicators that the strategy's rules read */}
+              {priceLines.map(line => (
+                <Line
+                  key={line.key}
+                  type="linear"
+                  dataKey={(point: ChartDataPoint) => point.lines?.[line.key]}
+                  stroke={lineColors[lines.indexOf(line) % lineColors.length]}
+                  strokeWidth={1.75}
+                  dot={false}
+                  isAnimationActive={false}
+                />
+              ))}
+
               {/* Main Price Area with Trade Markers - Zig-Zag Market Construction */}
               <Area 
                 type="linear" 
@@ -871,7 +932,7 @@ export function StrategyChartViewer() {
               <button
                 onClick={() => setSubChartType('rsi')}
                 className={`px-2 py-0.5 rounded transition-all ${
-                  subChartType === 'rsi' 
+                  pane === 'rsi' 
                     ? (isWhite ? 'bg-purple-600 text-white shadow-xs' : 'bg-violet-500/20 text-violet-300 border border-violet-500/40') 
                     : (isWhite ? 'text-slate-600 hover:text-slate-900' : 'text-slate-500 hover:text-slate-300')
                 }`}
@@ -881,7 +942,7 @@ export function StrategyChartViewer() {
               <button
                 onClick={() => setSubChartType('volume')}
                 className={`px-2 py-0.5 rounded transition-all ${
-                  subChartType === 'volume' 
+                  pane === 'volume' 
                     ? (isWhite ? 'bg-sky-600 text-white shadow-xs' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40') 
                     : (isWhite ? 'text-slate-600 hover:text-slate-900' : 'text-slate-500 hover:text-slate-300')
                 }`}
@@ -891,16 +952,30 @@ export function StrategyChartViewer() {
               <button
                 onClick={() => setSubChartType('macd')}
                 className={`px-2 py-0.5 rounded transition-all ${
-                  subChartType === 'macd' 
+                  pane === 'macd' 
                     ? (isWhite ? 'bg-emerald-600 text-white shadow-xs' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40') 
                     : (isWhite ? 'text-slate-600 hover:text-slate-900' : 'text-slate-500 hover:text-slate-300')
                 }`}
               >
                 MACD (12,26,9)
               </button>
+              {ownLines.map(line => (
+                <button
+                  key={line.key}
+                  onClick={() => setSubChartType(line.key)}
+                  title={line.label}
+                  className={`max-w-[190px] truncate px-2 py-0.5 rounded transition-all ${
+                    pane === line.key
+                      ? (isWhite ? 'bg-sky-600 text-white shadow-xs' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40')
+                      : (isWhite ? 'text-slate-600 hover:text-slate-900' : 'text-slate-500 hover:text-slate-300')
+                  }`}
+                >
+                  {line.label}
+                </button>
+              ))}
             </div>
 
-            {subChartType === 'rsi' && (
+            {pane === 'rsi' && (
               <span className={`text-[9.5px] font-mono ${isWhite ? 'text-slate-500' : 'text-slate-400'}`}>
                 Oversold &lt; 30 • Overbought &gt; 70
               </span>
@@ -908,7 +983,7 @@ export function StrategyChartViewer() {
           </div>
 
           <div className="h-[105px] w-full">
-            {subChartType === 'rsi' && (
+            {pane === 'rsi' && (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={chartData} margin={{ top: 5, right: 24, left: 10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={isWhite ? "#f1f5f9" : "#1e293b"} vertical={false} opacity={0.6} />
@@ -935,7 +1010,17 @@ export function StrategyChartViewer() {
               </ResponsiveContainer>
             )}
 
-            {subChartType === 'volume' && (
+            {ownLine && (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={chartData} margin={{ top: 5, right: 24, left: 10, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={isWhite ? "#f1f5f9" : "#1e293b"} vertical={false} opacity={0.6} />
+                  <YAxis domain={['auto', 'auto']} orientation="right" stroke={isWhite ? "#94a3b8" : "#64748b"} fontSize={9} fontFamily="monospace" tickFormatter={value => String(Number(value.toPrecision(3)))} />
+                  <Line type="linear" dataKey={(point: ChartDataPoint) => point.lines?.[ownLine.key]} stroke={lineColors[lines.indexOf(ownLine) % lineColors.length]} strokeWidth={1.75} dot={false} isAnimationActive={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
+
+            {pane === 'volume' && (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData} margin={{ top: 5, right: 24, left: 10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={isWhite ? "#f1f5f9" : "#1e293b"} vertical={false} opacity={0.6} />
@@ -959,7 +1044,7 @@ export function StrategyChartViewer() {
               </ResponsiveContainer>
             )}
 
-            {subChartType === 'macd' && (
+            {pane === 'macd' && (
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart data={chartData} margin={{ top: 5, right: 24, left: 10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={isWhite ? "#f1f5f9" : "#1e293b"} vertical={false} opacity={0.6} />
@@ -995,10 +1080,10 @@ export function StrategyChartViewer() {
         >
           <div className="flex items-center gap-2 text-xs font-mono font-bold">
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className={isWhite ? 'text-slate-800' : 'text-slate-300'}>Live Strategy Execution Blotter</span>
+            <span className={isWhite ? 'text-slate-800' : 'text-slate-300'}>Backtest Trades</span>
             {backtestStats && (
               <span className={`font-normal ${isWhite ? 'text-slate-500' : 'text-slate-500'}`}>
-                ({backtestStats.trades.length} historical trades recorded)
+                ({backtestStats.trades.length} closed trades)
               </span>
             )}
           </div>
@@ -1047,7 +1132,7 @@ export function StrategyChartViewer() {
               </div>
             ) : (
               <div className={`py-4 text-center ${isWhite ? 'text-slate-400' : 'text-slate-500'}`}>
-                No trades triggered yet for current parameters. Build or adjust strategy rules on canvas to generate signals.
+                {backtestIssue ?? (backtestStats ? `The rules made no trades in ${testedPeriod(backtestStats.history)}.` : isSimulating ? 'Loading candles…' : 'Build a strategy for this pair to see its trades here.')}
               </div>
             )}
           </div>

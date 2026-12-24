@@ -3,24 +3,30 @@ import * as React from "react"
 import { useBuilderStore } from "@/store/useBuilderStore"
 import { X, AlertCircle, Play, Pause, Timer, TrendingUp, TrendingDown, BarChart3, RefreshCw } from "lucide-react"
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart, BarChart, Bar, Cell } from 'recharts'
-import { generateMockData, runLocalBacktest, BacktestResult } from '@/lib/backtester/engine'
+import { chartPoints, historySummary, testedPeriod } from '@/lib/builder/backtestHistory'
+import { bootstrapTrades, minBootstrapTrades, signedPercent } from '@/lib/builder/monteCarlo'
 import { toast } from "sonner"
 
+const formatPrice = (price: number) => `$${price >= 1 ? price.toFixed(2) : price.toPrecision(4)}`
+
 export function BacktestDrawer() {
-  const { isBacktestDrawerOpen, setIsBacktestDrawerOpen, strategyName, backtestResult, strategyDSL } = useBuilderStore()
+  const { isBacktestDrawerOpen, setIsBacktestDrawerOpen, strategyName, backtestResult, backtestHistory, backtestError, backtestCapital, isBacktesting, strategyDSL } = useBuilderStore()
   
   // Continuous backtest state
   const [isRunning, setIsRunning] = React.useState(false)
   const [elapsed, setElapsed] = React.useState(0)
   const [totalDuration] = React.useState(600) // 10 minutes in seconds
-  const [continuousResult, setContinuousResult] = React.useState<BacktestResult | null>(null)
   const [rerunCount, setRerunCount] = React.useState(0)
   const [activeTab, setActiveTab] = React.useState<'overview' | 'trades' | 'monthly' | 'montecarlo'>('overview')
   const intervalRef = React.useRef<NodeJS.Timeout | null>(null)
   const timerRef = React.useRef<NodeJS.Timeout | null>(null)
 
-  // Use continuous result if available, otherwise use the single-run result
-  const result = continuousResult || backtestResult
+  const result = backtestResult
+  const curve = React.useMemo(() => backtestResult ? chartPoints(backtestResult.equityCurve) : [], [backtestResult])
+  const sample = React.useMemo(
+    () => activeTab === 'montecarlo' && backtestResult ? bootstrapTrades(backtestResult, backtestCapital, 500) : undefined,
+    [activeTab, backtestResult, backtestCapital],
+  )
 
   // Cleanup on unmount
   React.useEffect(() => {
@@ -40,21 +46,15 @@ export function BacktestDrawer() {
     setIsRunning(true)
     setElapsed(0)
     setRerunCount(0)
-    toast.success("🔄 Continuous 10-minute backtest started!")
+    toast.success("Checking for newly closed candles for 10 minutes.")
 
-    // Run immediately
-    const data = generateMockData(90)
-    const result = runLocalBacktest(strategyDSL, data)
-    setContinuousResult(result)
-    setRerunCount(1)
-
-    // Re-run every 15 seconds with fresh data for 10 minutes
-    intervalRef.current = setInterval(() => {
-      const freshData = generateMockData(90 + Math.floor(Math.random() * 30))
-      const newResult = runLocalBacktest(strategyDSL!, freshData)
-      setContinuousResult(newResult)
+    // The market key changes when a candle closes, and only then are new candles loaded.
+    const rerun = () => {
+      useBuilderStore.getState().runCustomBacktest()
       setRerunCount(c => c + 1)
-    }, 15000)
+    }
+    rerun()
+    intervalRef.current = setInterval(rerun, 15000)
 
     // Timer for elapsed display
     timerRef.current = setInterval(() => {
@@ -64,7 +64,7 @@ export function BacktestDrawer() {
           if (intervalRef.current) clearInterval(intervalRef.current)
           if (timerRef.current) clearInterval(timerRef.current)
           setIsRunning(false)
-          toast.success("✅ 10-minute backtest completed!")
+          toast.success("✅ 10-minute check completed!")
           return 600
         }
         return prev + 1
@@ -76,7 +76,7 @@ export function BacktestDrawer() {
     if (intervalRef.current) clearInterval(intervalRef.current)
     if (timerRef.current) clearInterval(timerRef.current)
     setIsRunning(false)
-    toast.info("⏹ Continuous backtest stopped.")
+    toast.info("⏹ Continuous check stopped.")
   }, [])
 
   const formatTime = (secs: number) => {
@@ -96,7 +96,7 @@ export function BacktestDrawer() {
             <BarChart3 className="h-4.5 w-4.5 text-accent-blue" />
             <h3 className="font-bold text-text-primary text-[15px]">Backtest: {strategyName}</h3>
           </div>
-          <span className="rounded-full bg-bg-elevated px-3 py-1 text-[11px] text-text-secondary font-semibold">90 Day Simulation</span>
+          <span className="rounded-full bg-bg-elevated px-3 py-1 text-[11px] text-text-secondary font-semibold">{backtestHistory ? `${testedPeriod(backtestHistory)} of real candles` : isBacktesting ? 'Loading candles…' : 'Historical Backtest'}</span>
           {result && (
             <span className={`rounded-full px-3 py-1 text-[11px] font-bold ${
               result.metrics.totalReturn.startsWith('+') ? 'bg-accent-green/15 text-accent-green' : 'bg-accent-red/15 text-accent-red'
@@ -147,7 +147,7 @@ export function BacktestDrawer() {
 
           <button 
             onClick={() => {
-              stopContinuousBacktest()
+              if (isRunning) stopContinuousBacktest()
               setIsBacktestDrawerOpen(false)
             }}
             className="text-text-secondary hover:text-text-primary p-1 rounded hover:bg-bg-elevated transition-colors"
@@ -163,7 +163,7 @@ export function BacktestDrawer() {
             <div className="p-4 rounded-2xl bg-accent-blue/10">
               <AlertCircle className="h-8 w-8 text-accent-blue" />
             </div>
-            <p className="text-sm">No backtest results. Click <strong>Backtest</strong> or <strong>Run 10min Continuous</strong> above.</p>
+            <p className="text-sm">{isBacktesting ? 'Loading closed Binance Spot candles…' : backtestError ?? <>No backtest results. Click <strong>Backtest</strong> or <strong>Run 10min Continuous</strong> above.</>}</p>
           </div>
         ) : (
           <>
@@ -185,7 +185,7 @@ export function BacktestDrawer() {
               {isRunning && (
                 <div className="ml-auto flex items-center gap-1.5 text-[10.5px] text-accent-green font-semibold">
                   <RefreshCw className="h-3 w-3 animate-spin" />
-                  Re-running with fresh data every 15s…
+                  Checking for new candles every 15s…
                 </div>
               )}
             </div>
@@ -200,8 +200,8 @@ export function BacktestDrawer() {
                     { label: "Win Rate", value: result.metrics.winRate, color: "text-text-primary" },
                     { label: "Max Drawdown", value: result.metrics.maxDrawdown, color: "text-accent-red" },
                     { label: "Sharpe Ratio", value: result.metrics.sharpeRatio, color: "text-text-primary" },
-                    { label: "Sortino", value: result.metrics.sortinoRatio || "2.10", color: "text-accent-blue" },
-                    { label: "Profit Factor", value: result.metrics.profitFactor || "1.85", color: "text-accent-green" },
+                    { label: "Sortino", value: result.metrics.sortinoRatio, color: "text-accent-blue" },
+                    { label: "Profit Factor", value: result.metrics.profitFactor, color: "text-accent-green" },
                   ].map((metric) => (
                     <div key={metric.label} className="flex flex-col rounded-xl border border-bg-border bg-bg-base p-3 hover:border-accent-blue/30 transition-colors">
                       <span className="mb-1.5 text-[10px] font-bold text-text-tertiary uppercase tracking-wider">{metric.label}</span>
@@ -213,12 +213,12 @@ export function BacktestDrawer() {
                 {/* Secondary Metrics */}
                 <div className="mb-4 grid grid-cols-2 gap-2.5 md:grid-cols-6">
                   {[
-                    { label: "Benchmark (B&H)", value: result.metrics.benchmarkReturn || "+12.4%", color: "text-text-secondary" },
-                    { label: "Calmar Ratio", value: result.metrics.calmarRatio || "1.92", color: "text-text-primary" },
+                    { label: "Benchmark (B&H)", value: result.metrics.benchmarkReturn, color: "text-text-secondary" },
+                    { label: "Calmar Ratio", value: result.metrics.calmarRatio, color: "text-text-primary" },
                     { label: "Total Trades", value: result.metrics.totalTrades, color: "text-text-primary" },
                     { label: "Avg Duration", value: result.metrics.avgDuration, color: "text-text-primary" },
-                    { label: "VaR (95%)", value: result.metrics.monteCarloVar95 || "-4.2%", color: "text-yellow-500" },
-                    { label: "Walk-Forward", value: result.metrics.walkForwardRobustness || "84%", color: "text-accent-blue" },
+                    { label: "Fees Paid", value: result.metrics.feeCostTotal, color: "text-yellow-500" },
+                    { label: "Expectancy", value: result.metrics.expectancy, color: "text-accent-blue" },
                   ].map((metric) => (
                     <div key={metric.label} className="flex flex-col rounded-xl border border-bg-border bg-bg-base p-2.5">
                       <span className="mb-1 text-[10px] font-bold text-text-tertiary uppercase tracking-wider">{metric.label}</span>
@@ -226,6 +226,8 @@ export function BacktestDrawer() {
                     </div>
                   ))}
                 </div>
+
+                {backtestHistory && <p className="mb-3 text-[11px] text-text-tertiary">{historySummary(backtestHistory)}. Fees {backtestHistory.feeRate}%, slippage {backtestHistory.slippage}%.</p>}
 
                 {/* Equity Curve */}
                 <div className="h-[200px] w-full rounded-xl border border-bg-border bg-bg-base p-4">
@@ -240,7 +242,7 @@ export function BacktestDrawer() {
                     </div>
                   </div>
                   <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={140}>
-                    <AreaChart data={result.equityCurve}>
+                    <AreaChart data={curve}>
                       <defs>
                         <linearGradient id="equityGrad" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="0%" stopColor="#3B82F6" stopOpacity={0.2} />
@@ -292,8 +294,8 @@ export function BacktestDrawer() {
                                   {trade.side === 'BUY_LONG' ? 'LONG' : 'SHORT'}
                                 </span>
                               </td>
-                              <td className="px-3 py-2 font-mono">${trade.entryPrice.toFixed(2)}</td>
-                              <td className="px-3 py-2 font-mono">${trade.exitPrice.toFixed(2)}</td>
+                              <td className="px-3 py-2 font-mono">{formatPrice(trade.entryPrice)}</td>
+                              <td className="px-3 py-2 font-mono">{formatPrice(trade.exitPrice)}</td>
                               <td className={`px-3 py-2 font-mono font-semibold ${trade.netPnl >= 0 ? 'text-accent-green' : 'text-accent-red'}`}>
                                 {trade.netPnl >= 0 ? '+' : ''}${trade.netPnl.toFixed(2)}
                               </td>
@@ -307,7 +309,7 @@ export function BacktestDrawer() {
                                   trade.reason === 'TRAILING_STOP' ? 'bg-yellow-500/15 text-yellow-500' :
                                   'bg-accent-blue/15 text-accent-blue'
                                 }`}>
-                                  {trade.reason.replace('_', ' ')}
+                                  {trade.reason.replaceAll('_', ' ')}
                                 </span>
                               </td>
                             </tr>
@@ -391,44 +393,42 @@ export function BacktestDrawer() {
             )}
 
             {/* ═══ Monte Carlo Risk Distribution Tab ═══ */}
-            {activeTab === 'montecarlo' && (
+            {activeTab === 'montecarlo' && !sample && (
+              <p className="px-6 pb-4 text-[12px] text-text-secondary">
+                Resampling needs at least {minBootstrapTrades} trades. This backtest has {result.trades.length}.
+              </p>
+            )}
+            {activeTab === 'montecarlo' && sample && (
               <div className="px-6 pb-4 space-y-4">
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  <div className="rounded-xl border border-bg-border bg-bg-base p-3.5">
-                    <span className="text-[10px] text-text-tertiary uppercase font-bold block">Monte Carlo Runs</span>
-                    <span className="text-base font-black text-accent-blue font-mono">500 Iterations</span>
-                  </div>
-                  <div className="rounded-xl border border-bg-border bg-bg-base p-3.5">
-                    <span className="text-[10px] text-text-tertiary uppercase font-bold block">95% Confidence VaR</span>
-                    <span className="text-base font-black text-amber-500 font-mono">{result.metrics.monteCarloVar95 || "-4.2%"}</span>
-                  </div>
-                  <div className="rounded-xl border border-bg-border bg-bg-base p-3.5">
-                    <span className="text-[10px] text-text-tertiary uppercase font-bold block">Median Projected Return</span>
-                    <span className="text-base font-black text-emerald-500 font-mono">+{((parseFloat(result.metrics.totalReturn) || 28) * 0.92).toFixed(1)}%</span>
-                  </div>
-                  <div className="rounded-xl border border-bg-border bg-bg-base p-3.5">
-                    <span className="text-[10px] text-text-tertiary uppercase font-bold block">Worst Case Max DD</span>
-                    <span className="text-base font-black text-accent-red font-mono">-{(Math.abs(parseFloat(result.metrics.maxDrawdown) || 4.5) * 1.45).toFixed(1)}%</span>
-                  </div>
+                  {[
+                    { label: 'Resampled Runs', value: `${sample.runs} of ${sample.trades} trades`, color: 'text-accent-blue' },
+                    { label: '5th Percentile Return', value: signedPercent(sample.returns.p5), color: 'text-amber-500' },
+                    { label: 'Median Return', value: signedPercent(sample.returns.p50), color: 'text-emerald-500' },
+                    { label: '95th Percentile Drawdown', value: `-${sample.drawdown95.toFixed(1)}%`, color: 'text-accent-red' },
+                  ].map(({ label, value, color }) => (
+                    <div key={label} className="rounded-xl border border-bg-border bg-bg-base p-3.5">
+                      <span className="text-[10px] text-text-tertiary uppercase font-bold block">{label}</span>
+                      <span className={`text-base font-black font-mono ${color}`}>{value}</span>
+                    </div>
+                  ))}
                 </div>
 
                 <div className="rounded-xl border border-bg-border bg-bg-base p-4">
-                  <span className="text-xs font-bold text-text-primary uppercase tracking-wider block mb-2">Simulated Return Distribution (Quant Gaussian Kernel)</span>
+                  <span className="text-xs font-bold text-text-primary uppercase tracking-wider block mb-2">Distribution of Resampled Returns</span>
                   <div className="h-28 flex items-end gap-1.5 px-2">
-                    {[12, 18, 25, 42, 68, 95, 120, 145, 110, 85, 55, 32, 20, 14, 8].map((h, idx) => (
-                      <div key={idx} className="flex-1 flex flex-col items-center gap-1">
-                        <div 
-                          className={`w-full rounded-t transition-all ${idx === 7 ? 'bg-accent-blue' : idx < 3 ? 'bg-accent-red/60' : 'bg-emerald-500/60'}`}
-                          style={{ height: `${(h / 145) * 100}%` }}
+                    {sample.histogram.map((bin) => (
+                      <div key={bin.from} className="flex-1 h-full flex flex-col justify-end items-center gap-1" title={`${bin.count} runs from ${signedPercent(bin.from)} to ${signedPercent(bin.to)}`}>
+                        <div
+                          className={`w-full rounded-t transition-all ${bin.to <= 0 ? 'bg-accent-red/60' : bin.from <= sample.returns.p50 && sample.returns.p50 < bin.to ? 'bg-accent-blue' : 'bg-emerald-500/60'}`}
+                          style={{ height: `${bin.count / Math.max(...sample.histogram.map(item => item.count)) * 80}%` }}
                         />
-                        <span className="text-[9px] text-text-tertiary font-mono">
-                          {idx === 7 ? 'Median' : `${idx * 4 - 28}%`}
-                        </span>
+                        <span className="text-[9px] text-text-tertiary font-mono">{signedPercent(bin.from)}</span>
                       </div>
                     ))}
                   </div>
                   <p className="text-[11px] text-text-tertiary mt-3 leading-relaxed">
-                    Based on bootstrapping historical tick trade distributions over 500 permutations. Expected risk envelope indicates 95% of market paths finish within profit expectations.
+                    Each run draws {sample.trades} trades at random, with repeats, from this backtest. It shows how much the order and mix of these trades matters. It is not a forecast, and it cannot show market conditions that the backtest never met.
                   </p>
                 </div>
               </div>

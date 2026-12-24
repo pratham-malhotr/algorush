@@ -9,7 +9,9 @@ import {
 } from "lucide-react"
 import { useBuilderStore, AiModelType } from "@/store/useBuilderStore"
 import { isExplicitStrategyIntent } from "@/lib/parser/intentClassifier"
-import { generateMockData, runLocalBacktest } from "@/lib/backtester/engine"
+import { historySummary, testedPeriod } from "@/lib/builder/backtestHistory"
+import { isOptimizeCommand, parseBacktestCommand } from "@/lib/builder/chatCommands"
+import { riskDistances } from "@/lib/builder/strategyGraph"
 import { generatePythonCCXT, generatePineScriptV5 } from "@/lib/generators/codeGenerators"
 import { StrategyDSL } from "@/lib/types/strategy"
 import { toast } from "sonner"
@@ -18,7 +20,7 @@ import { toast } from "sonner"
 const SAMPLE_PRESETS = [
   {
     label: "📊 Deep Backtest: 180 Days ($50k Capital)",
-    prompt: "Backtest over 180 days with $50k capital and 0.05% taker fee",
+    prompt: "Backtest over 180 days with $50k capital and 0.1% taker fee",
   },
   {
     label: "🔍 Search: Top Momentum & Reversion Strategies",
@@ -62,10 +64,10 @@ const PROMPT_ARCHETYPES = [
     template: "Long SOL when price is below lower Bollinger Band and RSI < 30 on 15m, exit when price reaches upper Bollinger Band, stop loss 3%, 5x leverage"
   },
   {
-    label: "🛡️ Delta-Neutral & Grid",
+    label: "🛡️ Long & Short",
     icon: Layers,
     color: "text-emerald-400 border-emerald-500/30 bg-emerald-500/10",
-    template: "Deploy delta-neutral cash and carry basis arbitrage between Binance spot and quarterly futures on BTC/USDT with 50% allocation"
+    template: "Build a BTC/USDT 4h strategy that goes long and short with Supertrend, a 3 ATR stop and 1% risk per trade"
   },
   {
     label: "🔬 Kelly Risk Math",
@@ -211,7 +213,6 @@ function DeepThinkingAccordion({
 
   if (!reasoning || !reasoning.trim()) return null;
 
-  const seconds = latencyMs ? (latencyMs / 1000).toFixed(1) : "1.2";
 
   return (
     <div className="my-2 overflow-hidden rounded-lg border border-bg-border bg-bg-elevated/40 text-[11px] transition-all">
@@ -223,7 +224,7 @@ function DeepThinkingAccordion({
         <div className="flex items-center gap-2">
           <BrainCircuit className="h-3.5 w-3.5 text-accent-blue" />
           <span className="font-semibold text-text-secondary">Reasoning trace</span>
-          <span className="text-[10px] text-text-tertiary font-normal">({seconds}s)</span>
+          {latencyMs !== undefined && <span className="text-[10px] text-text-tertiary font-normal">({(latencyMs / 1000).toFixed(1)}s)</span>}
         </div>
         <div className="flex items-center gap-1 text-[10px] text-text-tertiary hover:text-text-secondary">
           <span>{isExpanded ? "Hide" : "Show"}</span>
@@ -235,7 +236,7 @@ function DeepThinkingAccordion({
         <div className="border-t border-bg-border/60 bg-bg-base/90 p-3 text-text-secondary leading-relaxed animate-in fade-in duration-150">
           <div className="mb-2 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-accent-blue">
             <Sparkles className="h-3 w-3" />
-            <span>Chain-of-Thought & Quantitative Proof</span>
+            <span>How this was built</span>
           </div>
           <FormattedContent text={reasoning} />
         </div>
@@ -262,10 +263,10 @@ function DeepWorkingProgress({ aiModel, isStrategy = true }: { aiModel: string; 
   }, []);
 
   const STRATEGY_STAGES = [
-    { text: "Analyzing market microstructure & volatility regime...", icon: BrainCircuit, color: "text-accent-blue" },
-    { text: "Formulating quantitative edge equations & expectancy E[R]...", icon: Sparkles, color: "text-cyan-400" },
-    { text: "Simulating 90-day order execution & liquidation buffer...", icon: Activity, color: "text-amber-400" },
-    { text: "Compiling institutional StrategyDSL & synthesising code...", icon: Zap, color: "text-emerald-400" },
+    { text: "Reading your rules...", icon: BrainCircuit, color: "text-accent-blue" },
+    { text: "Choosing indicators and conditions...", icon: Sparkles, color: "text-cyan-400" },
+    { text: "Checking the rules against recent candles...", icon: Activity, color: "text-amber-400" },
+    { text: "Placing the strategy on the canvas and backtesting it...", icon: Zap, color: "text-emerald-400" },
   ];
 
   const CONVERSATIONAL_STAGES = [
@@ -464,44 +465,45 @@ function StrategyCardInteractiveControls({
   onOpenDeploy: () => void;
   onOpenCodeLab: () => void;
 }) {
-  const { 
-    mutateCurrentStrategy, 
-    setWorkspaceMode 
-  } = useBuilderStore()
+  const { strategyDSL, updateStrategy, mutateCurrentStrategy, setWorkspaceMode } = useBuilderStore()
 
   const [isTuningOpen, setIsTuningOpen] = React.useState(false)
   const [isCodeOpen, setIsCodeOpen] = React.useState(false)
   const [codeTab, setCodeTab] = React.useState<'python' | 'pinescript' | 'json'>('python')
   const [copiedCode, setCopiedCode] = React.useState(false)
 
-  // Local tuning state initialized from strategy
-  const [leverage, setLeverage] = React.useState<number>(
-    strategy.action?.leverage || strategy.riskParameters?.leverage || 5
-  )
-  const [stopLoss, setStopLoss] = React.useState<number>(
-    strategy.riskParameters?.stopLossPercentage || 3.0
-  )
-  const [takeProfit, setTakeProfit] = React.useState<number>(
-    strategy.riskParameters?.takeProfitPercentage || 6.0
-  )
-  const [allocPct, setAllocPct] = React.useState<number>(
-    strategy.action?.quantityValue || 50
-  )
-  const [tf, setTf] = React.useState<string>(strategy.timeframe || '15m')
+  // Unchanged values are never written back, so the units and settings of the strategy stay as they are.
+  const [changes, setChanges] = React.useState<{ leverage?: number; stop?: number; target?: number; timeframe?: string }>({})
+  const isOnCanvas = strategyDSL?.name === strategy.name
+  const base = isOnCanvas ? strategyDSL : strategy
+  const risk = base.riskParameters
+  const [stopKey, stopLimits] = risk.stopLossAtrMultiple
+    ? ['stopLossAtrMultiple', [0.5, 6, 0.1]] as const : ['stopLoss', [0.5, 10, 0.5]] as const
+  const [targetKey, targetLimits] = risk.takeProfitRMultiple ? ['takeProfitRMultiple', [0.5, 8, 0.1]] as const
+    : risk.takeProfitAtrMultiple ? ['takeProfitAtrMultiple', [0.5, 12, 0.1]] as const : ['takeProfit', [1, 20, 0.5]] as const
+  const hasLadder = !!risk.takeProfitLadder?.length
+  const leverage = changes.leverage ?? base.action.leverage ?? risk.leverage ?? 1
+  const stopLoss = changes.stop ?? risk.stopLossAtrMultiple ?? risk.stopLossPercentage
+  const takeProfit = changes.target ?? risk.takeProfitRMultiple ?? risk.takeProfitAtrMultiple ?? risk.takeProfitPercentage
+  const tf = changes.timeframe ?? base.timeframe ?? '15m'
+  const { stop: stopLabel, target: targetLabel, ratio } = riskDistances({
+    atrPeriod: risk.atrPeriod,
+    ...(stopKey === 'stopLoss' ? { stopLossPercentage: stopLoss } : { stopLossAtrMultiple: stopLoss }),
+    ...(targetKey === 'takeProfit' ? { takeProfitPercentage: takeProfit }
+      : targetKey === 'takeProfitAtrMultiple' ? { takeProfitAtrMultiple: takeProfit } : { takeProfitRMultiple: takeProfit }),
+  })
+  const riskReward = ratio?.toFixed(2) ?? '—'
+  const estLiqBuffer = leverage > 1 ? `~${(100 / leverage).toFixed(1)}%` : 'none'
 
-  // Real-time calculated risk metrics
-  const riskReward = (takeProfit / Math.max(0.1, stopLoss)).toFixed(2)
-  const estLiqBuffer = (90 / Math.max(1, leverage)).toFixed(1)
-
-  // Synchronize tuned parameters to canvas & local backtest engine via mutateCurrentStrategy
   const handleApplyTuning = () => {
+    if (!isOnCanvas) updateStrategy(strategy)
     mutateCurrentStrategy({
-      leverage,
-      stopLoss,
-      takeProfit,
-      quantityValue: allocPct,
-      timeframe: tf
+      leverage: changes.leverage,
+      timeframe: changes.timeframe,
+      ...(changes.stop !== undefined ? { [stopKey]: changes.stop } : {}),
+      ...(changes.target !== undefined ? { [targetKey]: changes.target } : {}),
     })
+    setChanges({})
   }
 
   const generatedCode = React.useMemo(() => {
@@ -597,14 +599,14 @@ function StrategyCardInteractiveControls({
           <div className="space-y-1">
             <div className="flex justify-between text-[10px]">
               <span className="text-text-secondary">Leverage Multiple</span>
-              <span className="font-mono font-bold text-amber-400">{leverage}x <span className="text-[9px] text-text-tertiary font-normal">(Liq buffer: ~{estLiqBuffer}%)</span></span>
+              <span className="font-mono font-bold text-amber-400">{leverage}x <span className="text-[9px] text-text-tertiary font-normal">(Liq buffer: {estLiqBuffer})</span></span>
             </div>
             <input
               type="range"
               min="1"
               max="50"
               value={leverage}
-              onChange={(e) => setLeverage(Number(e.target.value))}
+              onChange={(e) => setChanges(current => ({ ...current, leverage: Number(e.target.value) }))}
               className="w-full h-1.5 bg-bg-elevated rounded-lg appearance-none cursor-pointer accent-amber-400"
             />
           </div>
@@ -614,15 +616,15 @@ function StrategyCardInteractiveControls({
             <div className="space-y-1">
               <div className="flex justify-between text-[10px]">
                 <span className="text-text-secondary">Stop Loss</span>
-                <span className="font-mono font-bold text-rose-400">{stopLoss}%</span>
+                <span className="font-mono font-bold text-rose-400">{stopLabel ?? 'None'}</span>
               </div>
               <input
                 type="range"
-                min="0.5"
-                max="10"
-                step="0.5"
-                value={stopLoss}
-                onChange={(e) => setStopLoss(Number(e.target.value))}
+                min={stopLimits[0]}
+                max={stopLimits[1]}
+                step={stopLimits[2]}
+                value={stopLoss ?? stopLimits[0]}
+                onChange={(e) => setChanges(current => ({ ...current, stop: Number(e.target.value) }))}
                 className="w-full h-1.5 bg-bg-elevated rounded-lg appearance-none cursor-pointer accent-rose-400"
               />
             </div>
@@ -630,15 +632,16 @@ function StrategyCardInteractiveControls({
             <div className="space-y-1">
               <div className="flex justify-between text-[10px]">
                 <span className="text-text-secondary">Take Profit</span>
-                <span className="font-mono font-bold text-emerald-400">{takeProfit}%</span>
+                <span className="font-mono font-bold text-emerald-400">{hasLadder ? `${risk.takeProfitLadder!.length} tiers` : targetLabel ?? 'None'}</span>
               </div>
               <input
                 type="range"
-                min="1"
-                max="20"
-                step="0.5"
-                value={takeProfit}
-                onChange={(e) => setTakeProfit(Number(e.target.value))}
+                min={targetLimits[0]}
+                max={targetLimits[1]}
+                step={targetLimits[2]}
+                disabled={hasLadder}
+                value={takeProfit ?? targetLimits[0]}
+                onChange={(e) => setChanges(current => ({ ...current, target: Number(e.target.value) }))}
                 className="w-full h-1.5 bg-bg-elevated rounded-lg appearance-none cursor-pointer accent-emerald-400"
               />
             </div>
@@ -653,7 +656,7 @@ function StrategyCardInteractiveControls({
                   <button
                     key={t}
                     type="button"
-                    onClick={() => setTf(t)}
+                    onClick={() => setChanges(current => ({ ...current, timeframe: t }))}
                     className={`px-1.5 py-0.2 text-[9.5px] font-mono rounded ${
                       tf === t ? 'bg-accent-blue text-white font-bold' : 'text-text-secondary hover:text-text-primary'
                     }`}
@@ -757,21 +760,9 @@ export function AICopilot() {
     clearChatHistory,
     strategyDSL,
     backtestResult,
-    backtestCapital,
-    backtestDays,
-    backtestFeeRate,
-    backtestSlippage,
     setBacktestConfig,
-    runCustomBacktest,
-    updateStrategy, 
-    setNodes, 
-    setEdges, 
-    setStrategyName, 
-    setTradingPair, 
-    setTimeframe,
-    setAllocation, 
-    setIsAnimatingBuild, 
-    setBacktestResult,
+    runHistoricalBacktest,
+    buildupPipelineStage,
     setIsBacktestDrawerOpen,
     setIsOptimizerModalOpen,
     setIsDeployModalOpen,
@@ -827,95 +818,43 @@ export function AICopilot() {
     }
   }, [])
 
+  const isBusy = isLoading || buildupPipelineStage > 0
+
+  const runBacktestCommand = async (text: string, config: NonNullable<ReturnType<typeof parseBacktestCommand>>) => {
+    addChatMessage({ role: 'user', content: text })
+    setBacktestConfig(config)
+    const strategy = useBuilderStore.getState().strategyDSL
+    const result = await runHistoricalBacktest()
+    const { backtestError, backtestCapital, strategyDSL: current } = useBuilderStore.getState()
+    if (!result || !strategy) {
+      const reason = current !== strategy ? 'The strategy changed while the backtest was running. Run it again.' : backtestError ?? 'The backtest did not finish. Run it again.'
+      addChatMessage({ role: 'assistant', content: reason, metadata: { failed: true } })
+      return
+    }
+    const { metrics, history } = result
+    addChatMessage({
+      role: 'assistant',
+      content: `### Backtest of ${strategy.name}\n\n${historySummary(history)}.\n\n• **Starting capital**: $${backtestCapital.toLocaleString()} with ${history.feeRate}% fees and ${history.slippage}% slippage\n• **Return**: ${metrics.totalReturn}, against ${metrics.benchmarkReturn} for holding ${history.benchmark}\n• **Max drawdown**: ${metrics.maxDrawdown}\n• **Trades**: ${metrics.totalTrades}, win rate ${metrics.winRate}, profit factor ${metrics.profitFactor}`,
+      metadata: {
+        isAi: false, modelUsed: 'Backtest engine', strategy, backtestResult: result, backtestHistory: history,
+        suggestedTweaks: ['Backtest over 180 days', 'Optimize this strategy'],
+      },
+    })
+  }
+
   const executeStrategyBuild = async (textToParse: string) => {
-    if (!textToParse.trim() || isLoading) return
+    const text = textToParse.trim()
+    if (!text || isBusy) return
     setIsLoading(true)
-    const t = textToParse.trim().toLowerCase()
+    const t = text.toLowerCase()
 
     try {
-      // 1. DIRECT BACKTEST RE-RUN / PARAMETER COMMAND
-      // e.g. "backtest over 180 days with $50k", "run backtest with $25000", "simulate 60 days with 0.05% slippage", "deep backtest"
-      const isBacktestParamCommand = (
-        /\b(backtest|simulate|simulation|re-run)\b/i.test(t) &&
-        (/\b(capital|\$|\d+k|days?|lookback|horizon|slippage|fee)\b/i.test(t) || t === 'run backtest' || t === 'backtest' || t === 'deep backtest' || t === 'run deep backtest' || t === 'test backtest' || t === 'backtest strategy' || t === 'backtest this')
-      ) || /^(deep\s*backtest|run\s*deep\s*backtest|run\s*backtest|test\s*backtest)\b/i.test(t);
-
-      if (isBacktestParamCommand) {
-        let currentDSL = strategyDSL;
-        if (!currentDSL) {
-          useBuilderStore.getState().compileGraphToDSL();
-          currentDSL = useBuilderStore.getState().strategyDSL;
-        }
-        if (!currentDSL) {
-          useBuilderStore.getState().loadPresetTemplate('trend-following');
-          currentDSL = useBuilderStore.getState().strategyDSL;
-        }
-
-        if (currentDSL) {
-          addChatMessage({ role: 'user', content: textToParse })
-          
-          let newCapital = backtestCapital || 10000
-        let newDays = backtestDays || 90
-        let newSlippage = backtestSlippage || 0.03
-        let newFee = backtestFeeRate || 0.05
-
-        // Extract Capital: "$50k", "$50,000", "capital: $50000", "50k capital"
-        const capMatch = t.match(/\$\s*([\d,]+)\s*(k)?/i) || 
-                         t.match(/(\d+(?:,\d{3})*|\d+)\s*k\s*(?:capital|usd)?/i) ||
-                         t.match(/(?:capital|balance|funds)\s*(?:of|is|to|:)?\s*\$?\s*([\d,]+)\s*(k)?/i)
-        if (capMatch) {
-          let num = parseFloat(capMatch[1].replace(/,/g, ''))
-          const isK = Boolean(capMatch[2]?.toLowerCase() === 'k' || capMatch[0]?.toLowerCase().includes('k'))
-          if (isK && num < 1000) {
-            num *= 1000
-          }
-          if (num >= 500) newCapital = num
-        }
-
-        // Extract Days: "180 days", "60d", "1 year"
-        const daysMatch = t.match(/(\d+)\s*(?:days?|d)\b/i)
-        if (daysMatch) {
-          newDays = parseInt(daysMatch[1])
-        } else if (/\b(1|one)\s*year\b/i.test(t)) {
-          newDays = 365
-        } else if (/\b(2|two)\s*years?\b/i.test(t)) {
-          newDays = 730
-        }
-
-        // Extract Slippage: "0.05% slippage"
-        const slipMatch = t.match(/(\d+(?:\.\d+)?)\s*%\s*slippage/i) || t.match(/slippage\s*(?:of|to)?\s*(\d+(?:\.\d+)?)\s*%/i)
-        if (slipMatch) newSlippage = parseFloat(slipMatch[1])
-
-        // Extract Fee: "0.02% fee"
-        const feeMatch = t.match(/(\d+(?:\.\d+)?)\s*%\s*fee/i) || t.match(/fee\s*(?:of|to)?\s*(\d+(?:\.\d+)?)\s*%/i)
-        if (feeMatch) newFee = parseFloat(feeMatch[1])
-
-        setBacktestConfig({ capital: newCapital, days: newDays, slippage: newSlippage, feeRate: newFee })
-        const res = runCustomBacktest({ capital: newCapital, days: newDays, slippage: newSlippage, feeRate: newFee })
-
-        if (res) {
-          const summary = `### 📊 **Deep Backtest Simulation Executed**\n\nI have re-simulated **${currentDSL.name}** with your requested quantitative parameters:\n\n• **Starting Capital**: **$${newCapital.toLocaleString()}** | **Horizon**: **${newDays} Days**\n• **Fee Model**: **${newFee}%** | **Slippage**: **${newSlippage}%**\n• **Total Return**: **${res.metrics.totalReturn}** (vs ${res.metrics.benchmarkReturn || '+12.4%'} Benchmark)\n• **Sharpe Ratio**: **${res.metrics.sharpeRatio}** | **Max Drawdown**: **${res.metrics.maxDrawdown}**\n• **Win Rate**: **${res.metrics.winRate}** (${res.metrics.winningTrades}W / ${res.metrics.losingTrades}L over ${res.metrics.totalTrades} trades)\n• **Profit Factor**: **${res.metrics.profitFactor}** | **Sortino**: **${res.metrics.sortinoRatio || '2.10'}**\n\n*Click below to explore the interactive Equity Curve, Underwater Drawdowns, and Trade Execution Ledger in the Deep Backtest Studio:*`
-
-          addChatMessage({
-            role: 'assistant',
-            content: summary,
-            metadata: {
-              isAi: true,
-              modelUsed: 'AlgoRush Copilot',
-              strategy: currentDSL,
-              backtestResult: res,
-              suggestedTweaks: [
-                'Open Deep Backtest Studio',
-                'Run Genetic Optimization',
-                'Tighten Stop Loss to 1.5%'
-              ]
-            }
-          })
-          toast.success(`Simulation updated: $${newCapital.toLocaleString()} / ${newDays}D`)
-          return
-        }
+      // 1. Backtest settings for the strategy that is already on the canvas
+      const backtestConfig = parseBacktestCommand(text)
+      if (backtestConfig && strategyDSL?.entryConditions.length) {
+        await runBacktestCommand(text, backtestConfig)
+        return
       }
-    }
 
       // 2. NAVIGATIONAL STUDIO DIRECTIVES
       // e.g. "open backtest studio", "show backtest", "show trades", "open chart"
@@ -924,38 +863,28 @@ export function AICopilot() {
         setWorkspaceMode('backtest')
         addChatMessage({
           role: 'assistant',
-          content: `🎯 **Deep Backtest Studio Opened**\n\nI have switched your workspace to the **Deep Backtest Studio**. You can now inspect:\n• Full-resolution **Equity vs Benchmark** area curves\n• **Underwater Drawdown** depth and recovery duration\n• Paginated **Trade Execution Ledger** with CSV export\n• **Monte Carlo VaR** (95% and 99% bootstrap confidence)\n• **Parameter Sensitivity** matrix`,
-          metadata: {
-            isAi: true,
-            modelUsed: 'AlgoRush Copilot',
-            strategy: strategyDSL || undefined,
-            backtestResult: backtestResult || undefined,
-            suggestedTweaks: ['Re-run with $50k capital', 'Test 180-day horizon', 'Launch Genetic Sweeper']
-          }
+          content: 'The Deep Backtest Studio is open. It shows the equity curve, drawdown, every trade and monthly returns for the strategy on the canvas.',
+          metadata: { isAi: false, modelUsed: 'AlgoRush Copilot', suggestedTweaks: ['Backtest over 180 days', 'Backtest with $50k capital', 'Optimize this strategy'] }
         })
         return
       }
 
       // 3. OPTIMIZATION DIRECTIVE
       // e.g. "optimize this strategy", "optimize for sharpe", "find best stop loss"
-      if (/\b(optimize|auto-optimize|find\s*best\s*parameters|run\s*genetic)\b/i.test(t)) {
+      if (isOptimizeCommand(text)) {
         addChatMessage({ role: 'user', content: textToParse })
         setIsOptimizerModalOpen(true)
         addChatMessage({
           role: 'assistant',
-          content: `🧬 **AI Genetic Parameter Auto-Optimizer Launched**\n\nI have opened the Genetic Optimizer for **${strategyDSL?.name || 'your strategy'}**.\n\nThe engine is ready to evaluate 500+ parameter chromosomes across fast/slow EMA periods, RSI thresholds, and SL/TP ratios to maximize your Sharpe ratio and minimize drawdown.`,
-          metadata: {
-            isAi: true,
-            modelUsed: 'AlgoRush Copilot',
-            strategy: strategyDSL || undefined,
-            backtestResult: backtestResult || undefined,
-            suggestedTweaks: ['Apply winning genes', 'Backtest over 180 days', 'Deploy to Paper Trading']
-          }
+          content: `The optimizer is open for **${strategyDSL?.name || 'your strategy'}**. It tunes the numbers in your own rules on the first 70% of the candles and shows the result on the last 30% next to it, which the search never sees.`,
+          metadata: { isAi: false, modelUsed: 'AlgoRush Copilot', suggestedTweaks: ['Backtest over 180 days'] }
         })
         return
       }
 
-      await executeFullEndToEndBuild(textToParse)
+      await executeFullEndToEndBuild(text)
+      // A failed request goes back into the box, so nobody has to type it twice.
+      if (useBuilderStore.getState().chatHistory.at(-1)?.metadata?.failed) setPrompt(current => current || text)
     } finally {
       setIsLoading(false)
     }
@@ -963,7 +892,7 @@ export function AICopilot() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!prompt.trim() || isLoading) return
+    if (!prompt.trim() || isBusy) return
     const current = prompt
     setPrompt("")
     executeStrategyBuild(current)
@@ -1061,7 +990,7 @@ export function AICopilot() {
       case 'gemini-1.5-flash-8b':
         return { label: 'Gemini Flash 8B', icon: Zap, color: 'text-accent-blue', bg: 'bg-accent-blue/10 border-accent-blue/30' }
       default:
-        return { label: 'Claude 3.7 Sonnet (Auto-Groq)', icon: Sparkles, color: 'text-amber-300', bg: 'bg-amber-500/15 border-amber-500/30' }
+        return { label: '⚡ Groq Neural Quant™', icon: Zap, color: 'text-amber-400', bg: 'bg-amber-500/10 border-amber-500/30' }
     }
   }
 
@@ -1210,7 +1139,7 @@ export function AICopilot() {
                       <div className="flex items-center justify-between mb-1.5 pb-1 border-b border-emerald-500/20">
                         <div className="flex items-center gap-1.5 font-bold text-emerald-400">
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                          <span>Gemini Verified Institutional Audit</span>
+                          <span>Strategy Checks</span>
                         </div>
                         <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
                           Score: {msg.metadata.verificationAudit.score}/100
@@ -1252,7 +1181,7 @@ export function AICopilot() {
                       <div className="flex items-center justify-between mb-2 pb-1 border-b border-accent-blue/20">
                         <div className="flex items-center gap-1.5 font-bold text-accent-blue">
                           <BarChart3 className="h-3.5 w-3.5 text-accent-blue shrink-0" />
-                          <span>Backtest Simulation (90D)</span>
+                          <span>Backtest{msg.metadata.backtestHistory ? ` (${testedPeriod(msg.metadata.backtestHistory)}, Binance Spot)` : ''}</span>
                         </div>
                         <span className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] ${
                           (msg.metadata.backtestResult.metrics.totalReturnRaw ?? 0) >= 0 
@@ -1286,7 +1215,7 @@ export function AICopilot() {
                         </div>
                         <div className="rounded bg-bg-base/80 border border-bg-border/60 p-1">
                           <span className="block text-[9px] text-text-tertiary">Friction</span>
-                          <span className="font-mono font-bold text-[10.5px] text-amber-400">0.05% Fee</span>
+                          <span className="font-mono font-bold text-[10.5px] text-amber-400">{msg.metadata.backtestHistory ? `${msg.metadata.backtestHistory.feeRate}% Fee` : '—'}</span>
                         </div>
                       </div>
 
@@ -1423,7 +1352,7 @@ export function AICopilot() {
             {/* Send Button */}
             <button
               type="submit"
-              disabled={isLoading || !prompt.trim()}
+              disabled={isBusy || !prompt.trim()}
               className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent-blue text-white disabled:opacity-50 transition-colors hover:bg-blue-600 shadow-sm"
               title="Send to AI Copilot (Enter)"
             >
@@ -1444,7 +1373,7 @@ export function AICopilot() {
           </button>
           <span className="text-emerald-400/90 font-medium flex items-center gap-1">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" />
-            Institutional Quant Active
+            Strategy Copilot Active
           </span>
         </div>
       </div>

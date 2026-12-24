@@ -1,214 +1,161 @@
-import { StrategyDSL } from "@/lib/types/strategy"
+import { indicatorParameters, indicatorSettings, indicatorWarmup } from '@/lib/backtester/indicators'
+import { candleIndicators } from '@/lib/backtester/engine'
+import { conditionLabel, executionLabel, riskDistances } from '@/lib/builder/strategyGraph'
+import { intervalMs } from '@/lib/paper/market'
+import type { Condition, StrategyDSL } from '@/lib/types/strategy'
+import { pythonRuntime } from './pythonRuntime'
 
-export const formatPythonIndicator = (ind: any): string => {
-  if (!ind) return "df['close']"
-  if (typeof ind === 'number' || typeof ind === 'string') return String(ind)
-  if (ind.type === 'PRICE' || ind.type === 'CLOSE') return "df['close']"
-  if (ind.type === 'OPEN') return "df['open']"
-  if (ind.type === 'HIGH') return "df['high']"
-  if (ind.type === 'LOW') return "df['low']"
-  if (ind.type === 'VOLUME') return "df['volume']"
-  const period = ind.parameters?.period || ind.parameters?.fast || 14
-  if (ind.type === 'EMA') return `ta.ema(df['close'], length=${period})`
-  if (ind.type === 'SMA') return `ta.sma(df['close'], length=${period})`
-  if (ind.type === 'WMA') return `ta.wma(df['close'], length=${period})`
-  if (ind.type === 'HMA') return `ta.hma(df['close'], length=${period})`
-  if (ind.type === 'RSI') return `ta.rsi(df['close'], length=${period})`
-  if (ind.type === 'ATR') return `ta.atr(df['high'], df['low'], df['close'], length=${period})`
-  if (ind.type === 'BOLLINGER_LOWER') return `ta.bbands(df['close'], length=${period})['BBL_${period}_2.0']`
-  if (ind.type === 'BOLLINGER_UPPER') return `ta.bbands(df['close'], length=${period})['BBU_${period}_2.0']`
-  if (ind.type === 'BOLLINGER_MIDDLE') return `ta.sma(df['close'], length=${period})`
-  if (ind.type === 'MACD') return `ta.macd(df['close'])['MACD_12_26_9']`
-  if (ind.type === 'MACD_SIGNAL') return `ta.macd(df['close'])['MACDs_12_26_9']`
-  if (ind.type === 'MACD_HISTOGRAM') return `ta.macd(df['close'])['MACDh_12_26_9']`
-  if (ind.type === 'SUPERTREND') return `ta.supertrend(df['high'], df['low'], df['close'])['SUPERT_7_3.0']`
-  if (ind.type === 'STOCHASTIC_K') return `ta.stoch(df['high'], df['low'], df['close'])['STOCHk_14_3_3']`
-  if (ind.type === 'STOCHASTIC_D') return `ta.stoch(df['high'], df['low'], df['close'])['STOCHd_14_3_3']`
-  if (ind.type === 'ADX') return `ta.adx(df['high'], df['low'], df['close'])['ADX_14']`
-  if (ind.type === 'CCI') return `ta.cci(df['high'], df['low'], df['close'], length=${period})`
-  if (ind.type === 'OBV') return `ta.obv(df['close'], df['volume'])`
-  if (ind.type === 'WILLIAMS_R') return `ta.willr(df['high'], df['low'], df['close'], length=${period})`
-  if (ind.type === 'VWAP') return `ta.vwap(df['high'], df['low'], df['close'], df['volume'])`
-  if (ind.type === 'VOLUME_SMA') return `ta.sma(df['volume'], length=${period})`
-  return "df['close']"
+export { generatePineScriptV5 } from './pineScript'
+
+const singleLine = (text: string) => text.replace(/[\r\n]+/g, ' ')
+
+function describeRules(rules: Condition[] | undefined, strategy: StrategyDSL): string {
+  if (!rules?.length) return 'none'
+  return rules.map((rule, index) => `${conditionLabel(rule, strategy.timeframe ?? '15m')}${rule.required ? ' (required)' : ''}` +
+    (index === rules.length - 1 ? '' : ` ${rule.logicalOperator ?? 'AND'}`)).join(' ')
 }
 
-export const formatPythonCondition = (cond: any): string => {
-  const left = formatPythonIndicator(cond.left)
-  const right = typeof cond.right === 'object' && cond.right !== null ? formatPythonIndicator(cond.right) : cond.right
-  const compMap: Record<string, string> = {
-    GREATER_THAN: '>',
-    LESS_THAN: '<',
-    EQUAL: '==',
-    GREATER_THAN_OR_EQUAL: '>=',
-    LESS_THAN_OR_EQUAL: '<=',
-    CROSSES_ABOVE: '>',
-    CROSSES_BELOW: '<'
+/** The strategy in plain lines, used as the header of every exported file. */
+export function describeStrategy(strategy: StrategyDSL): string[] {
+  const { oppositeSide, riskParameters: risk, logicGates, filters } = strategy
+  const [side, other] = strategy.action.type === 'SELL' ? ['Short', 'Long'] : ['Long', 'Short']
+  const { stop, target, trailing } = riskDistances(risk)
+  const gate = logicGates?.find(({ operator }) => operator !== 'ALL_TRUE')
+  return [
+    `Strategy: ${strategy.name}`,
+    `Market: ${strategy.instruments.map(({ symbol }) => symbol).join(', ')} on ${strategy.timeframe ?? '15m'} candles`,
+    `Order: ${executionLabel(strategy.action)}`,
+    `${side} entry: ${describeRules(strategy.entryConditions, strategy)}`,
+    `${side} exit: ${describeRules(strategy.exitConditions, strategy)}`,
+    ...(oppositeSide ? [
+      `${other} entry: ${describeRules(oppositeSide.entryConditions, strategy)}`,
+      `${other} exit: ${describeRules(oppositeSide.exitConditions, strategy)}`,
+    ] : []),
+    ...(gate ? [`Entry gate: ${gate.operator === 'ANY_TRUE' ? 'any rule' : `required rules plus at least ${gate.threshold ?? 2} of the others`}`] : []),
+    `Risk: stop ${stop ?? 'none'}, target ${risk.takeProfitLadder?.length ? `${risk.takeProfitLadder.length} tiers` : target ?? 'none'}, trailing ${trailing ?? 'none'}`,
+    ...(filters?.length ? [`Filters: ${filters.map(({ id: _, ...filter }) => JSON.stringify(filter)).join(', ')}`] : []),
+  ].map(singleLine)
+}
+
+function toPython(value: unknown, indent = ''): string {
+  if (value === null || value === undefined) return 'None'
+  if (typeof value === 'boolean') return value ? 'True' : 'False'
+  if (typeof value === 'string') return JSON.stringify(value)
+  if (typeof value !== 'object') return String(value)
+  const inner = `${indent}    `
+  if (Array.isArray(value)) {
+    if (value.every(item => typeof item !== 'object')) return `[${value.map(item => toPython(item)).join(', ')}]`
+    return `[\n${value.map(item => `${inner}${toPython(item, inner)},\n`).join('')}${indent}]`
   }
-  return `${left}.iloc[-1] ${compMap[cond.comparator] || '>'} ${right}`
+  const entries = Object.entries(value).filter(([, item]) => item !== undefined)
+  if (entries.every(([, item]) => typeof item !== 'object')) return `{${entries.map(([key, item]) => `${JSON.stringify(key)}: ${toPython(item)}`).join(', ')}}`
+  return `{\n${entries.map(([key, item]) => `${inner}${JSON.stringify(key)}: ${toPython(item, inner)},\n`).join('')}${indent}}`
+}
+
+function withSettings(rules: Condition[] | undefined) {
+  const operand = (value: Condition['right']) => {
+    if (typeof value !== 'object') return value
+    const settings = indicatorSettings(value)
+    return {
+      ...value,
+      settings: Object.fromEntries(indicatorParameters(value.type).map(key => [key, settings[key]])),
+      warmup: value.type.endsWith('VWAP') ? 1 : indicatorWarmup(value.type, settings, intervalMs['1d']),
+    }
+  }
+  return rules?.map(({ left, right, comparator, logicalOperator, required }) =>
+    ({ left: operand(left), comparator, right: operand(right), logicalOperator, required }))
+}
+
+function unknownIndicators(strategy: StrategyDSL): string[] {
+  const { oppositeSide } = strategy
+  const rules = [...strategy.entryConditions, ...(strategy.exitConditions ?? []), ...(oppositeSide?.entryConditions ?? []), ...(oppositeSide?.exitConditions ?? [])]
+  return [...new Set(rules.flatMap(({ left, right }) => [left, right]).flatMap(operand =>
+    typeof operand === 'object' && !candleIndicators.has(operand.type) ? [operand.type] : []))]
+}
+
+/** Reasons why no runnable script can be written for this strategy. */
+export function exportBlockers(strategy: StrategyDSL): string[] {
+  const orderType = strategy.action.orderType ?? 'MARKET'
+  return [
+    ...unknownIndicators(strategy).map(type => `the ${type} indicator, which needs data other than candles`),
+    ...(!strategy.entryConditions.length ? ['a strategy without entry rules'] : []),
+    ...(strategy.instruments.length !== 1 ? ['more than one market'] : []),
+    ...(!['BUY', 'SELL'].includes(strategy.action.type) ? [`the ${strategy.action.type} action`] : []),
+    ...(!['MARKET', 'LIMIT'].includes(orderType) ? [`${orderType} orders`] : []),
+  ]
 }
 
 export function generatePythonCCXT(strategy: StrategyDSL): string {
-  const { name, instruments, entryConditions, exitConditions, action, riskParameters, timeframe } = strategy
-  const symbol = instruments?.[0]?.symbol || 'BTC/USDT'
-  const isShort = action?.type === 'SELL'
-  const stopLoss = riskParameters?.stopLossPercentage || 3.0
-  const takeProfit = riskParameters?.takeProfitPercentage || 6.0
-  const leverage = action?.leverage || riskParameters?.leverage || 5
-  const quantityVal = action?.quantityValue || 50
-  const tf = timeframe || '15m'
-
-  const entryCodeStr = entryConditions?.length > 0
-    ? entryConditions.map(formatPythonCondition).join(" and ")
-    : "True"
-
-  const exitCodeStr = exitConditions && exitConditions.length > 0
-    ? exitConditions.map(formatPythonCondition).join(" or ")
-    : "False"
-
-  return `"""
-=============================================================================
-Strategy: ${name}
-Target: ${symbol} (${tf}) | Leverage: ${leverage}x | Risk: SL ${stopLoss}%, TP ${takeProfit}%
-Engine: AlgoRush Ultra-Advanced Institutional Quant Execution Framework
-Stack: Python 3.11+, Async CCXT Pro, pandas_ta, asyncio
-=============================================================================
-"""
-import asyncio
-import os
-import ccxt.async_support as ccxt
-import pandas as pd
-import pandas_ta as ta
-
-SYMBOL = "${symbol}"
-TIMEFRAME = "${tf}"
-LEVERAGE = ${leverage}
-ALLOCATION_PCT = ${quantityVal} / 100.0
-STOP_LOSS_PCT = ${stopLoss} / 100.0
-TAKE_PROFIT_PCT = ${takeProfit} / 100.0
-IS_SHORT_BIAS = ${isShort ? 'True' : 'False'}
-
-async def main():
-    exchange = ccxt.binance({
-        'apiKey': os.getenv('BINANCE_API_KEY', ''),
-        'secret': os.getenv('BINANCE_SECRET', ''),
-        'options': {'defaultType': 'future'},
-        'enableRateLimit': True,
-    })
-
-    try:
-        # 1. Configure leverage and margin mode
-        await exchange.set_leverage(LEVERAGE, SYMBOL)
-        print(f"[INIT] {SYMBOL} configured with {LEVERAGE}x leverage.")
-
-        while True:
-            # 2. Fetch recent OHLCV candles
-            ohlcv = await exchange.fetch_ohlcv(SYMBOL, TIMEFRAME, limit=100)
-            df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-
-            # 3. Evaluate Entry & Exit Signals
-            entry_signal = ${entryCodeStr}
-            exit_signal = ${exitCodeStr}
-
-            positions = await exchange.fetch_positions([SYMBOL])
-            pos = next((p for p in positions if p['symbol'] == SYMBOL and float(p['contracts']) > 0), None)
-
-            if not pos and entry_signal:
-                balance = await exchange.fetch_balance()
-                usdt_free = float(balance['free'].get('USDT', 10000))
-                price = float(df['close'].iloc[-1])
-                target_notional = usdt_free * ALLOCATION_PCT * LEVERAGE
-                amount = round(target_notional / price, 4)
-
-                side = 'sell' if IS_SHORT_BIAS else 'buy'
-                order = await exchange.create_market_order(SYMBOL, side, amount)
-                print(f"[EXECUTE] {side.upper()} {amount} {SYMBOL} at \${price} | Order ID: {order['id']}")
-
-                # Attach SL & TP brackets
-                sl_price = price * (1 + STOP_LOSS_PCT) if IS_SHORT_BIAS else price * (1 - STOP_LOSS_PCT)
-                tp_price = price * (1 - TAKE_PROFIT_PCT) if IS_SHORT_BIAS else price * (1 + TAKE_PROFIT_PCT)
-                print(f"[RISK] Set Stop-Loss @ \${sl_price:.2f} | Take-Profit @ \${tp_price:.2f}")
-
-            elif pos and exit_signal:
-                side = 'buy' if IS_SHORT_BIAS else 'sell'
-                amount = float(pos['contracts'])
-                close_order = await exchange.create_market_order(SYMBOL, side, amount, params={'reduceOnly': True})
-                print(f"[EXIT] Closed {amount} {SYMBOL} position. ID: {close_order['id']}")
-
-            await asyncio.sleep(15)  # Scan cycle
-    finally:
-        await exchange.close()
-
-if __name__ == '__main__':
-    asyncio.run(main())
-`
-}
-
-export const formatPineIndicator = (ind: any): string => {
-  if (!ind) return "close"
-  if (typeof ind === 'number' || typeof ind === 'string') return String(ind)
-  if (ind.type === 'PRICE' || ind.type === 'CLOSE') return "close"
-  if (ind.type === 'OPEN') return "open"
-  if (ind.type === 'HIGH') return "high"
-  if (ind.type === 'LOW') return "low"
-  if (ind.type === 'VOLUME') return "volume"
-  const period = ind.parameters?.period || ind.parameters?.fast || 14
-  if (ind.type === 'EMA') return `ta.ema(close, ${period})`
-  if (ind.type === 'SMA') return `ta.sma(close, ${period})`
-  if (ind.type === 'RSI') return `ta.rsi(close, ${period})`
-  if (ind.type === 'ATR') return `ta.atr(${period})`
-  if (ind.type === 'BOLLINGER_LOWER') return `ta.sma(close, ${period}) - 2 * ta.stdev(close, ${period})`
-  if (ind.type === 'BOLLINGER_UPPER') return `ta.sma(close, ${period}) + 2 * ta.stdev(close, ${period})`
-  if (ind.type === 'VWAP') return "ta.vwap"
-  return "close"
-}
-
-export const formatPineCondition = (cond: any): string => {
-  const left = formatPineIndicator(cond.left)
-  const right = typeof cond.right === 'object' && cond.right !== null ? formatPineIndicator(cond.right) : cond.right
-  if (cond.comparator === 'CROSSES_ABOVE') return `ta.crossover(${left}, ${right})`
-  if (cond.comparator === 'CROSSES_BELOW') return `ta.crossunder(${left}, ${right})`
-  const compMap: Record<string, string> = {
-    GREATER_THAN: '>',
-    LESS_THAN: '<',
-    EQUAL: '==',
-    GREATER_THAN_OR_EQUAL: '>=',
-    LESS_THAN_OR_EQUAL: '<='
+  const blockers = exportBlockers(strategy)
+  const header = describeStrategy(strategy).join('\n').replaceAll('\\', '/').replaceAll('"""', "'''")
+  if (blockers.length) {
+    return `"""\n${header}\n\nNOT EXPORTED: ${blockers.join('; ')}.\n"""\nraise SystemExit(${JSON.stringify(`This strategy cannot run as a script. Not exported: ${blockers.join('; ')}.`)})\n`
   }
-  return `${left} ${compMap[cond.comparator] || '>'} ${right}`
+  const { name, instruments, timeframe, action, riskParameters, filters, logicGates, oppositeSide } = strategy
+  const exported = {
+    name, instruments, timeframe: timeframe ?? '15m', action, riskParameters, filters, logicGates,
+    entryConditions: withSettings(strategy.entryConditions),
+    exitConditions: withSettings(strategy.exitConditions),
+    oppositeSide: oppositeSide && {
+      entryConditions: withSettings(oppositeSide.entryConditions), exitConditions: withSettings(oppositeSide.exitConditions),
+    },
+  }
+  return `"""
+${header}
+
+Paper trades this strategy on live Binance Spot candles. It SENDS NO ORDERS, and shorts and leverage are simulated.
+Rules, fills and risk controls follow the AlgoRush backtester. Funding costs are not included.
+${strategy.webhooks?.length ? 'NOT EXPORTED: webhook notifications.\n' : ''}Run with Python 3.9 or later after \`pip install ccxt\`.
+"""
+CAPITAL = 10_000.0
+FEE = 0.0005  # share of each fill
+SLIPPAGE = 0.0003
+
+STRATEGY = ${toPython(exported)}
+
+${pythonRuntime.trimStart()}`
 }
 
-export function generatePineScriptV5(strategy: StrategyDSL): string {
-  const { name, entryConditions, exitConditions, action, riskParameters } = strategy
-  const isShort = action?.type === 'SELL'
-  const sl = (riskParameters?.stopLossPercentage || 3) / 100
-  const tp = (riskParameters?.takeProfitPercentage || 6) / 100
-  const qtyVal = action?.quantityValue || 50
+/** A price monitor. The rules are listed but not run, and the file says so. */
+export function generateNodeMonitor(strategy: StrategyDSL): string {
+  return `/*
+${describeStrategy(strategy).map(line => ` * ${line.replaceAll('*/', '* /')}`).join('\n')}
+ *
+ * NOT EXPORTED: entry rules, exit rules, position sizing and risk controls.
+ * This file only prints closed candles. Use the Python export to run the strategy.
+ */
+const ccxt = require('ccxt') // npm install ccxt
 
-  const entryStr = entryConditions?.length > 0 ? entryConditions.map(formatPineCondition).join(" and ") : "true"
-  const exitStr = exitConditions && exitConditions.length > 0 ? exitConditions.map(formatPineCondition).join(" or ") : "false"
+const SYMBOL = ${JSON.stringify(strategy.instruments[0]?.symbol ?? 'BTC/USDT')}
+const TIMEFRAME = ${JSON.stringify(strategy.timeframe ?? '15m')}
+const exchange = new ccxt.binance({ enableRateLimit: true })
+let printed = 0
 
-  return `//@version=5
-strategy("${name}", overlay=true, initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=${qtyVal}, commission_type=strategy.commission.percent, commission_value=0.05)
+async function poll() {
+  try {
+    const candles = await exchange.fetchOHLCV(SYMBOL, TIMEFRAME, undefined, 2)
+    const [openedAt, open, high, low, close] = candles[0]
+    if (openedAt === printed) return
+    printed = openedAt
+    console.log(new Date(openedAt).toISOString(), SYMBOL, { open, high, low, close })
+  } catch (error) {
+    console.error('Market data unavailable:', error.message)
+  }
+}
 
-// --- Visual Overlay Indicators ---
-plot(ta.ema(close, 50), "EMA 50", color=color.new(color.blue, 0), linewidth=2)
-plot(ta.ema(close, 200), "EMA 200", color=color.new(color.orange, 0), linewidth=2)
-
-// --- Entry & Exit Signals ---
-entryCondition = ${entryStr}
-exitCondition = ${exitStr}
-
-// --- Execution Orders ---
-if (entryCondition)
-    strategy.entry("${isShort ? 'Short' : 'Long'}", ${isShort ? 'strategy.short' : 'strategy.long'})
-
-if (exitCondition)
-    strategy.close("${isShort ? 'Short' : 'Long'}")
-
-// --- Quantitative Risk Bracket (SL / TP) ---
-slPrice = ${!isShort ? `strategy.position_avg_price * (1.0 - ${sl})` : `strategy.position_avg_price * (1.0 + ${sl})`}
-tpPrice = ${!isShort ? `strategy.position_avg_price * (1.0 + ${tp})` : `strategy.position_avg_price * (1.0 - ${tp})`}
-strategy.exit("Bracket", "${isShort ? 'Short' : 'Long'}", stop=slPrice, limit=tpPrice)
+poll()
+setInterval(poll, 15_000)
 `
+}
+
+/** Every field of the strategy as YAML. */
+export function generateYaml(strategy: StrategyDSL): string {
+  function block(value: unknown, indent: string): string {
+    if (typeof value !== 'object' || value === null) return ` ${JSON.stringify(value)}\n`
+    const entries = Object.entries(value).filter(([, item]) => item !== undefined)
+    if (!entries.length) return Array.isArray(value) ? ' []\n' : ' {}\n'
+    const lines = entries.map(([key, item]) => `${indent}${Array.isArray(value) ? '-' : `${key}:`}${block(item, `${indent}  `)}`)
+    return `\n${lines.join('')}`
+  }
+  return block(strategy, '').trimStart()
 }

@@ -8,7 +8,7 @@ import { usePaperTradingStore } from "@/store/usePaperTradingStore"
 import { useRouter } from "next/navigation"
 import { NodePropertiesPanel } from "./NodePropertiesPanel"
 import { ShieldCheck, Cpu, Sliders, Zap, AlertTriangle, Layers, Clock, Lock } from "lucide-react"
-import { ComplianceAuditModal } from "./ComplianceAuditModal"
+import { ComplianceAuditModal, strategyChecks } from "./ComplianceAuditModal"
 import { toast } from "sonner"
 
 export function SettingsPanel() {
@@ -33,14 +33,27 @@ export function SettingsPanel() {
     exchange, setExchange,
     tradingPair, setTradingPair,
     allocation, setAllocation,
-    maxPerTrade, setMaxPerTrade,
+    backtestSlippage, setBacktestConfig,
     strategyDSL,
-    selectedNodeId
+    nodes,
+    updateNodeData,
+    validateGraph
   } = useBuilderStore()
 
-  const [execAlgorithm, setExecAlgorithm] = React.useState<string>("SMART_ROUTING")
-  const [maxSlippageBps, setMaxSlippageBps] = React.useState<number>(15)
-  const [dailyDrawdownHalt, setDailyDrawdownHalt] = React.useState<number>(4.0)
+  const action = strategyDSL?.action
+  const executeNode = nodes.find(node => node.type === 'executeNode')
+  const slippageBps = Math.round(backtestSlippage * 100)
+
+  function setOrderType(orderType: 'MARKET' | 'LIMIT') {
+    if (!executeNode || !action) return
+    const { limitPriceOffsetPct, ...rest } = action
+    updateNodeData(executeNode.id, { dslAction: { ...rest, orderType, ...(orderType === 'LIMIT' ? { limitPriceOffsetPct: limitPriceOffsetPct ?? 0.1 } : {}) } })
+  }
+  const riskNode = nodes.find(node => node.type === 'riskNode')
+  const dailyDrawdownHalt = strategyDSL?.riskParameters.maxDailyDrawdownPct
+  const checks = strategyChecks(strategyDSL, validateGraph())
+  const passed = checks.filter(check => check.status === 'PASS').length
+  const isPercentSize = (strategyDSL?.action.quantityType ?? 'PERCENT_OF_ACCOUNT') === 'PERCENT_OF_ACCOUNT'
   const [isAuditModalOpen, setIsAuditModalOpen] = React.useState(false)
 
   return (
@@ -65,18 +78,18 @@ export function SettingsPanel() {
             <span className="text-[11px]">Compliance Gate</span>
           </div>
           <span className="text-[9px] font-bold font-mono bg-emerald-500/15 text-emerald-400 px-1.5 py-0.5 rounded">
-            7/7 PASS
+            {passed}/{checks.length} PASS
           </span>
         </div>
         <p className="text-[10px] text-text-secondary leading-relaxed">
-          Pre-trade risk boundaries, DAG compilation, and slippage ceilings verified.
+          {checks.find(check => check.status === 'FAIL')?.details ?? 'Risk limits, canvas connections and paper trading rules are checked.'}
         </p>
         <button
           onClick={() => setIsAuditModalOpen(true)}
           className="w-full py-1.5 rounded-lg bg-bg-surface hover:bg-bg-elevated border border-emerald-500/30 text-emerald-500 text-[10.5px] font-bold transition-all text-center flex items-center justify-center gap-1.5"
         >
           <Lock className="h-3 w-3" />
-          <span>View Audit Certificate</span>
+          <span>View Checks</span>
         </button>
       </div>
 
@@ -91,11 +104,7 @@ export function SettingsPanel() {
             onChange={(e) => setExchange(e.target.value)}
             className="h-8 w-full rounded-lg border border-bg-border bg-bg-base px-2.5 text-xs text-text-primary outline-none focus:border-accent-blue"
           >
-            <option value="Binance">Binance Futures (VIP Tier 0.035%)</option>
-            <option value="OKX">OKX Linear Swaps</option>
-            <option value="Bybit">Bybit Derivatives</option>
-            <option value="Coinbase">Coinbase Advanced API</option>
-            <option value="Hyperliquid">Hyperliquid L1 DEX</option>
+            <option value="Binance">Binance Spot (paper and testnet)</option>
           </select>
         </div>
 
@@ -113,30 +122,28 @@ export function SettingsPanel() {
         <h4 className="text-[11px] font-bold uppercase tracking-wider text-text-tertiary">Execution Routing</h4>
 
         <div className="flex flex-col gap-1">
-          <label className="text-[11px] text-text-secondary font-semibold">Algo Routing Model</label>
+          <label className="text-[11px] text-text-secondary font-semibold">Entry Order Type</label>
           <select
-            value={execAlgorithm}
-            onChange={(e) => setExecAlgorithm(e.target.value)}
+            value={action?.orderType ?? 'MARKET'}
+            disabled={!executeNode || !!strategyDSL?.oppositeSide}
+            onChange={(e) => setOrderType(e.target.value === 'LIMIT' ? 'LIMIT' : 'MARKET')}
             className="h-8 w-full rounded-lg border border-bg-border bg-bg-base px-2.5 text-xs text-text-primary outline-none focus:border-accent-blue"
           >
-            <option value="SMART_ROUTING">Smart Order Routing (SOR)</option>
-            <option value="TWAP_15M">TWAP (15-Min Sliced Child Orders)</option>
-            <option value="VWAP_INTRADAY">VWAP (Volume-Weighted Curve)</option>
-            <option value="PEGGED_MAKER">Passive Pegged Maker (Best Bid + Rebate)</option>
-            <option value="ICEBERG">Iceberg (10% Visible Ladder Clip)</option>
+            <option value="MARKET">Market order</option>
+            <option value="LIMIT">Limit order, 0.1% better (backtest only)</option>
           </select>
         </div>
 
         <div className="flex flex-col gap-1">
           <div className="flex justify-between text-[11px]">
-            <span className="text-text-secondary font-semibold">Max Slippage Ceiling</span>
-            <span className="font-mono text-accent-blue font-bold">{maxSlippageBps} bps</span>
+            <span className="text-text-secondary font-semibold">Backtest Slippage</span>
+            <span className="font-mono text-accent-blue font-bold">{slippageBps} bps</span>
           </div>
           <input 
             type="range" 
-            min="5" max="50" step="5"
-            value={maxSlippageBps}
-            onChange={(e) => setMaxSlippageBps(Number(e.target.value))}
+            min="0" max="50" step="1"
+            value={slippageBps}
+            onChange={(e) => setBacktestConfig({ slippage: Number(e.target.value) / 100 })}
             className="w-full accent-accent-blue"
           />
         </div>
@@ -155,24 +162,26 @@ export function SettingsPanel() {
             type="range" 
             min="5" max="100" step="5"
             value={allocation}
+            disabled={!isPercentSize}
             onChange={(e) => setAllocation(Number(e.target.value))}
             className="w-full accent-accent-blue"
           />
           <div className="text-[10px] text-text-tertiary font-mono mt-0.5">
-            Allocating: ${((100000 * allocation) / 100).toLocaleString()} USDT
+            {isPercentSize ? `Each entry uses ${allocation}% of the account` : 'This strategy sizes entries another way. Edit the execution node.'}
           </div>
         </div>
 
         <div className="flex flex-col gap-1">
           <div className="flex justify-between text-[11px]">
             <span className="text-text-secondary font-semibold">Daily Drawdown Circuit Breaker</span>
-            <span className="font-mono text-accent-red font-bold">-{dailyDrawdownHalt}%</span>
+            <span className="font-mono text-accent-red font-bold">{dailyDrawdownHalt ? `-${dailyDrawdownHalt}%` : 'Off'}</span>
           </div>
           <input 
             type="range" 
             min="1" max="10" step="0.5"
-            value={dailyDrawdownHalt}
-            onChange={(e) => setDailyDrawdownHalt(Number(e.target.value))}
+            value={dailyDrawdownHalt ?? 10}
+            disabled={!riskNode}
+            onChange={(e) => riskNode && updateNodeData(riskNode.id, { dslRisk: { ...riskNode.data.dslRisk, maxDailyDrawdownPct: Number(e.target.value) } })}
             className="w-full accent-accent-red"
           />
         </div>

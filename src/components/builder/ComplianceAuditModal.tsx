@@ -5,7 +5,9 @@ import {
   X, ShieldCheck, AlertTriangle, CheckCircle2, RefreshCw, FileText, 
   Lock, ArrowRight, Download, Copy, ExternalLink, Sliders, ShieldAlert, Cpu
 } from "lucide-react"
-import { useBuilderStore } from "@/store/useBuilderStore"
+import { useBuilderStore, type GraphValidationResult } from "@/store/useBuilderStore"
+import { riskDistances } from "@/lib/builder/strategyGraph"
+import type { StrategyDSL } from "@/lib/types/strategy"
 import { paperStrategyError } from "@/lib/paper/strategy"
 import { toast } from "sonner"
 
@@ -25,66 +27,75 @@ interface ComplianceCheck {
   metric: string
 }
 
+function sizeCheck(strategy: StrategyDSL | null): Pick<ComplianceCheck, 'status' | 'details' | 'metric'> {
+  if (!strategy) return { status: 'FAIL', details: 'Build a strategy first.', metric: '—' }
+  const { quantityType = 'PERCENT_OF_ACCOUNT', quantityValue = 10, leverage: actionLeverage } = strategy.action
+  const leverage = actionLeverage ?? strategy.riskParameters.leverage ?? 1
+  if (quantityType === 'PERCENT_OF_ACCOUNT') {
+    const exposure = quantityValue * leverage
+    return {
+      status: exposure <= 50 ? 'PASS' : 'WARN',
+      details: `Each entry uses ${quantityValue}% of the account${leverage > 1 ? ` at ${leverage}x, an exposure of ${exposure}%` : ''}. The guideline is 50% or less.`,
+      metric: `${exposure}% exposure`,
+    }
+  }
+  if (quantityType === 'VOLATILITY_RISK_PCT') {
+    return {
+      status: quantityValue <= 2 ? 'PASS' : 'WARN',
+      details: `Each entry risks ${quantityValue}% of the account between the entry and the stop. The guideline is 2% or less.`,
+      metric: `${quantityValue}% at risk`,
+    }
+  }
+  const amount = quantityType === 'SHARES' ? `${quantityValue} units` : quantityType === 'KELLY_CRITERION' ? `Kelly ${quantityValue}` : `$${quantityValue}`
+  return { status: 'PASS', details: `Each entry uses ${amount}, whatever the account size is.`, metric: amount }
+}
+
+export function strategyChecks(strategy: StrategyDSL | null, graph: GraphValidationResult): ComplianceCheck[] {
+  const paperError = strategy ? paperStrategyError(strategy) : undefined
+  const risk = strategy?.riskParameters
+  const { stop, trailing } = riskDistances(risk)
+  const limits = [stop && `stop loss at ${stop}`, trailing && `trailing stop at ${trailing}`].filter(Boolean).join(' and ')
+  return [
+    {
+      id: "chk-1", title: "Position Size", category: "RISK",
+      description: "Compares the size of one entry with a common guideline.",
+      ...sizeCheck(strategy),
+    },
+    {
+      id: "chk-2", title: "Stop Loss", category: "RISK",
+      description: "Requires a stop loss or a trailing stop, as a percentage or an ATR distance.",
+      status: limits ? "PASS" : "FAIL",
+      details: limits
+        ? `The strategy has a ${limits}.${stop?.includes('ATR') || trailing?.includes('ATR') ? ' ATR distances are read at entry and stay fixed for the position.' : ''}`
+        : "No stop loss is defined. Add one so that losses are limited.",
+      metric: stop ?? (trailing ? `Trail ${trailing}` : "MISSING"),
+    },
+    {
+      id: "chk-3", title: "Canvas Connections", category: "EXECUTION",
+      description: "Checks that the canvas has a start, an entry rule and an order, and that its settings agree.",
+      status: !graph.isValid ? "FAIL" : graph.warnings.length ? "WARN" : "PASS",
+      details: graph.errors[0] ?? graph.warnings[0] ?? "Every block is connected and no settings conflict.",
+      metric: graph.isValid ? graph.warnings.length ? `${graph.warnings.length} warnings` : "Connected" : `${graph.errors.length} errors`,
+    },
+    {
+      id: "chk-4", title: "Paper Trading Rules", category: "EXECUTION",
+      description: "Checks that the paper trading engine supports the pair, indicators, position size and risk rules.",
+      status: strategy && !paperError ? "PASS" : "FAIL",
+      details: !strategy ? "Build a strategy first." : paperError ?? "The paper trading engine can run every rule in this strategy.",
+      metric: strategy && !paperError ? "Supported" : "Not supported",
+    },
+  ]
+}
+
 export function ComplianceAuditModal({ isOpen, onClose, onProceedToDeploy }: ComplianceAuditModalProps) {
-  const { strategyDSL, strategyName, tradingPair, allocation, validateGraph } = useBuilderStore()
+  const { strategyDSL, strategyName, tradingPair, validateGraph } = useBuilderStore()
   const [isAuditing, setIsAuditing] = React.useState(false)
   const [auditTimestamp, setAuditTimestamp] = React.useState<string>("")
   const [activeTab, setActiveTab] = React.useState<"ALL" | "PASS" | "WARN">("ALL")
 
   const graphValidation = validateGraph()
 
-  // Checks based on real strategy DSL
-  const checks: ComplianceCheck[] = React.useMemo(() => {
-    const paperError = strategyDSL ? paperStrategyError(strategyDSL) : undefined
-    const hasRisk = !!strategyDSL?.riskParameters
-    const hasStopLoss = typeof strategyDSL?.riskParameters?.stopLossPercentage === 'number'
-    const hasDailyDrawdown = typeof strategyDSL?.riskParameters?.maxDailyDrawdownPct === 'number'
-    const stopLossPct = strategyDSL?.riskParameters?.stopLossPercentage || 3.0
-    const alloc = allocation || 50
-
-    return [
-      {
-        id: "chk-1",
-        title: "Pre-Trade Capital Allocation Cap",
-        category: "RISK",
-        description: "Ensures single trade allocation does not exceed institutional risk limits (Max 50% of portfolio).",
-        status: alloc <= 50 ? "PASS" : "WARN",
-        details: `Configured at ${alloc}% of total portfolio balance. Safe threshold is <= 50%.`,
-        metric: `${alloc}% of AUM`
-      },
-      {
-        id: "chk-2",
-        title: "Automated Circuit Breaker & Stop Loss",
-        category: "RISK",
-        description: "Requires explicit stop-loss bracket or trailing stop to prevent catastrophic tail risk.",
-        status: hasStopLoss ? "PASS" : "FAIL",
-        details: hasStopLoss 
-          ? `Hard Stop Loss bracket active at ${stopLossPct}% distance from entry.` 
-          : "No explicit Stop Loss defined. Add one so that losses are limited.",
-        metric: hasStopLoss ? `-${stopLossPct}% Hard SL` : "MISSING"
-      },
-      {
-        id: "chk-3",
-        title: "Deterministic Logic AST Compilation",
-        category: "EXECUTION",
-        description: "Verifies the strategy graph compiles to an acyclic directed graph (DAG) without circular execution deadlocks.",
-        status: graphValidation.isValid ? "PASS" : "FAIL",
-        details: graphValidation.isValid 
-          ? "Graph is valid and compiled cleanly into deterministic AST bytecode." 
-          : (graphValidation.errors[0] || "Graph validation error detected."),
-        metric: graphValidation.isValid ? "0 Deadlocks" : "Syntax Errors"
-      },
-      {
-        id: "chk-4",
-        title: "Paper Trading Rules",
-        category: "EXECUTION",
-        description: "Checks that the paper trading engine supports the pair, indicators, position size and risk rules.",
-        status: strategyDSL && !paperError ? "PASS" : "FAIL",
-        details: !strategyDSL ? "Build a strategy first." : paperError ?? "The paper trading engine can run every rule in this strategy.",
-        metric: strategyDSL && !paperError ? "Supported" : "Not supported"
-      }
-    ]
-  }, [strategyDSL, allocation, graphValidation])
+  const checks = strategyChecks(strategyDSL, graphValidation)
 
   // Run full compliance audit
   const handleRunAudit = React.useCallback(async () => {

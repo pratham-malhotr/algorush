@@ -562,9 +562,9 @@ export default function BuilderPage() {
                   <span className="text-bg-border">•</span>
                   <span className="text-text-primary font-mono font-bold">{tradingPair} ({timeframe})</span>
                   <span className="text-bg-border hidden sm:inline">•</span>
-                  <span className="text-accent-blue font-mono hidden sm:inline">⚡ 4.2ms execution latency</span>
+                  <span className="text-accent-blue font-mono hidden sm:inline">Signals on closed candles</span>
                   <span className="text-bg-border hidden md:inline">•</span>
-                  <span className="text-text-secondary hidden md:inline font-mono">Binance Futures (Paper)</span>
+                  <span className="text-text-secondary hidden md:inline font-mono">Binance Spot prices (Paper)</span>
                 </div>
 
                 <div className="flex items-center gap-2">

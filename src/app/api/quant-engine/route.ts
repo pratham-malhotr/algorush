@@ -26,7 +26,7 @@ async function run(request: Request, read: () => unknown) {
   try {
     const candles = await getClosedSpotCandles(symbol, timeframe, 1_000, latestCloseTime(timeframe, Date.now()))
     if (candles.length < 2) throw new Error('No candles')
-    const result = runLocalBacktest(strategy ?? null, candles, capital ?? initialCapital ?? 10_000, leverage, 0.05, 0.03, 'Binance Spot history')
+    const result = runLocalBacktest(strategy ?? null, candles, capital ?? initialCapital ?? 10_000, leverage, 0.1, 0.03, 'Binance Spot history')
     return Response.json({
       source: 'binance_spot',
       strategy: strategy ? strategy.name : 'Periodic sample entries. Supply a strategy to test your own rules.',

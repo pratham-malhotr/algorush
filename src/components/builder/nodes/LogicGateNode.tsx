@@ -6,13 +6,11 @@ import { X, GitMerge, Cpu, CheckCircle2, ShieldAlert } from "lucide-react"
 import { useBuilderStore } from "@/store/useBuilderStore"
 
 export function LogicGateNode({ id, data, selected }: { id: string; data: any; selected?: boolean }) {
-  const setNodes = useBuilderStore((state) => state.setNodes)
-  const setEdges = useBuilderStore((state) => state.setEdges)
+  const removeNodes = useBuilderStore((state) => state.removeNodes)
 
   const onDelete = (e: React.MouseEvent) => {
     e.stopPropagation()
-    setNodes((nds) => nds.filter((node) => node.id !== id))
-    setEdges((eds) => eds.filter((edge) => edge.source !== id && edge.target !== id))
+    removeNodes([id])
   }
 
   const gate = data.dslGate || { operator: 'ALL_TRUE', threshold: 2 }
@@ -74,11 +72,11 @@ export function LogicGateNode({ id, data, selected }: { id: string; data: any; s
         <div className="flex flex-col gap-1 text-[8.5px] font-mono font-semibold">
           <div className="flex items-center gap-1 text-cyan-700 font-bold">
             <span className="h-1.5 w-1.5 rounded-full bg-cyan-600 shadow-xs" />
-            <span>SIG_A (OK)</span>
+            <span>RULE A</span>
           </div>
           <div className="flex items-center gap-1 text-cyan-700 font-bold">
             <span className="h-1.5 w-1.5 rounded-full bg-cyan-600 shadow-xs" />
-            <span>SIG_B (OK)</span>
+            <span>RULE B</span>
           </div>
         </div>
 
@@ -93,8 +91,8 @@ export function LogicGateNode({ id, data, selected }: { id: string; data: any; s
 
         {/* Right Output */}
         <div className="flex flex-col items-end text-[8.5px] font-mono">
-          <span className="text-emerald-700 font-bold uppercase tracking-wider">PASSED</span>
-          <span className="text-slate-500 text-[8px]">True DAG</span>
+          <span className="text-emerald-700 font-bold uppercase tracking-wider">{isAll ? 'ALL' : isAny ? 'ANY' : `≥ ${gate.threshold || 2}`}</span>
+          <span className="text-slate-500 text-[8px]">to enter</span>
         </div>
       </div>
 
@@ -102,11 +100,11 @@ export function LogicGateNode({ id, data, selected }: { id: string; data: any; s
       <div className="mt-2.5 flex items-center justify-between text-[9.5px] font-mono border-t border-cyan-500/20 pt-1.5 text-slate-400">
         <span className="flex items-center gap-1 text-cyan-300">
           <Cpu className="h-3 w-3" />
-          <span>Synchronous DAG</span>
+          <span>Entry rules</span>
         </span>
         <span className="text-emerald-400 font-bold flex items-center gap-0.5">
           <CheckCircle2 className="h-3 w-3" />
-          <span>Zero-Lag</span>
+          <span>{isWeighted ? 'Required rules must hold' : 'Closed candles'}</span>
         </span>
       </div>
 
