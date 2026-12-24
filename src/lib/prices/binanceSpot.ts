@@ -12,7 +12,9 @@ export function isSpotSymbol(symbol: string): boolean {
 export async function getBinanceSpotData(path: string, params: Record<string, string>): Promise<unknown> {
   const url = new URL(path, baseUrl)
   url.search = new URLSearchParams(params).toString()
-  const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(5_000) })
+  const read = () => fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(5_000) })
+  // One dropped connection or server error should not reach the user. A refusal, such as a rate limit, is not repeated.
+  const response = await read().then(first => first.status >= 500 ? read() : first, read)
   if (!response.ok) throw new Error(`Binance Spot returned HTTP ${response.status}`)
   return response.json()
 }
