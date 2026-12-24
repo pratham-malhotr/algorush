@@ -12,11 +12,12 @@ import {
   HUNDRED_QUANT_STRATEGIES, 
   BenchmarkStrategyItem 
 } from "@/lib/constants/hundredStrategies"
-import { runLocalBacktest, generateMockData } from "@/lib/backtester/engine"
+import { loadHistoricalMarket, simulateHistoricalMarket, testedPeriod } from "@/lib/builder/backtestHistory"
+import { conditionLabel } from "@/lib/builder/strategyGraph"
 import { useBuilderStore } from "@/store/useBuilderStore"
 import { toast } from "sonner"
 
-type CategoryFilter = "ALL" | "Trend Following" | "Mean Reversion" | "Breakout & Squeeze" | "Order Flow & VWAP" | "Multi-Timeframe" | "Arbitrage & Grid"
+type CategoryFilter = "ALL" | "Trend Following" | "Mean Reversion" | "Breakout & Squeeze" | "Order Flow & VWAP" | "Multi-Timeframe" | "Risk-Managed"
 type SortField = "return" | "sharpe" | "winRate" | "drawdown" | "trades" | "id"
 
 export interface StrategyLightweightResult {
@@ -28,7 +29,12 @@ export interface StrategyLightweightResult {
   maxDrawdown: string;
   maxDrawdownRaw: number;
   totalTrades: string;
+  period: string;
 }
+
+const labDays = 30
+const labConfig = { capital: 10_000, days: labDays, slippage: 0.03, feeRate: 0.1, benchmark: '' }
+const parallelBacktests = 4
 
 export function HundredStrategiesModal() {
   const { 
@@ -44,74 +50,85 @@ export function HundredStrategiesModal() {
   const [progress, setProgress] = React.useState(0)
   const [completedCount, setCompletedCount] = React.useState(0)
   const [results, setResults] = React.useState<Record<string, StrategyLightweightResult>>({})
+  const [failures, setFailures] = React.useState<Record<string, string>>({})
+  const batchRef = React.useRef<AbortController | null>(null)
   const [visibleCount, setVisibleCount] = React.useState(25)
 
-  // Pre-generate shared market data inside useEffect on client
-  const marketDataRef = React.useRef<any[] | null>(null)
-
   const runBatchBacktest = React.useCallback(async () => {
-    if (isRunningBatch) return
+    batchRef.current?.abort()
+    const batch = new AbortController()
+    batchRef.current = batch
     setIsRunningBatch(true)
     setProgress(0)
     setCompletedCount(0)
+    setResults({})
+    setFailures({})
 
-    if (!marketDataRef.current) {
-      marketDataRef.current = generateMockData(90, 64000)
+    // Strategies on the same candles run one after another, so each candle page is downloaded once.
+    const groups = new Map<string, BenchmarkStrategyItem[]>()
+    for (const item of HUNDRED_QUANT_STRATEGIES) {
+      const key = `${item.symbol}:${item.timeframe}`
+      groups.set(key, [...(groups.get(key) ?? []), item])
     }
-    const data = marketDataRef.current
-
-    const batchResults: Record<string, StrategyLightweightResult> = {}
+    const queue = [...groups.values()]
     const total = HUNDRED_QUANT_STRATEGIES.length
-    const chunkSize = 20
+    const finished: Record<string, StrategyLightweightResult> = {}
+    const failed: Record<string, string> = {}
+    let done = 0
 
-    for (let i = 0; i < total; i += chunkSize) {
-      const chunk = HUNDRED_QUANT_STRATEGIES.slice(i, i + chunkSize)
-      
-      chunk.forEach((item) => {
-        try {
-          const res = runLocalBacktest(item.strategyDSL, data)
-          batchResults[item.id] = {
-            totalReturn: res.metrics.totalReturn,
-            totalReturnRaw: res.metrics.totalReturnRaw ?? 0,
-            sharpeRatio: res.metrics.sharpeRatio,
-            winRate: res.metrics.winRate,
-            winRateRaw: res.metrics.winRateRaw ?? 0,
-            maxDrawdown: res.metrics.maxDrawdown,
-            maxDrawdownRaw: res.metrics.maxDrawdownRaw ?? 0,
-            totalTrades: res.metrics.totalTrades,
-          }
-        } catch (e) {
-          batchResults[item.id] = {
-            totalReturn: "+0.0%",
-            totalReturnRaw: 0,
-            sharpeRatio: "1.00",
-            winRate: "50%",
-            winRateRaw: 50,
-            maxDrawdown: "-5.0%",
-            maxDrawdownRaw: 5,
-            totalTrades: "10",
-          }
+    async function test(item: BenchmarkStrategyItem) {
+      try {
+        const market = await loadHistoricalMarket(item.strategyDSL, labConfig, AbortSignal.any([batch.signal, AbortSignal.timeout(30_000)]))
+        const { metrics, history } = simulateHistoricalMarket(item.strategyDSL, labConfig, market)
+        finished[item.id] = {
+          totalReturn: metrics.totalReturn,
+          totalReturnRaw: metrics.totalReturnRaw,
+          sharpeRatio: metrics.sharpeRatio,
+          winRate: metrics.winRate,
+          winRateRaw: metrics.winRateRaw,
+          maxDrawdown: metrics.maxDrawdown,
+          maxDrawdownRaw: metrics.maxDrawdownRaw,
+          totalTrades: metrics.totalTrades,
+          period: testedPeriod(history),
         }
-      })
-
-      const currentDone = Math.min(i + chunkSize, total)
-      setCompletedCount(currentDone)
-      setProgress(Math.round((currentDone / total) * 100))
-      setResults({ ...batchResults })
-
-      await new Promise(r => setTimeout(r, 35))
+      } catch (error: unknown) {
+        failed[item.id] = error instanceof Error ? error.message : 'This strategy could not be tested.'
+      }
+      if (batch.signal.aborted) return
+      done++
+      setCompletedCount(done)
+      setProgress(Math.round((done / total) * 100))
+      setResults({ ...finished })
+      setFailures({ ...failed })
+      await new Promise(resolve => setTimeout(resolve, 0))
     }
-
+    async function work() {
+      for (let group = queue.shift(); group; group = queue.shift()) {
+        for (const item of group) {
+          if (batch.signal.aborted) return
+          await test(item)
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: parallelBacktests }, work))
+    if (batch.signal.aborted) return
     setIsRunningBatch(false)
-    toast.success(`Completed backtesting 100 Quantitative Strategies against 90D tick data!`)
-  }, [isRunningBatch])
+    const tested = Object.keys(finished).length
+    toast.success(`Backtested ${tested} of ${total} strategies on real candles.`)
+  }, [])
 
-  // Automatically start batch simulation when modal opens for the first time
+  // Closing the window stops the remaining downloads.
   React.useEffect(() => {
-    if (isHundredStrategiesModalOpen && Object.keys(results).length === 0 && !isRunningBatch) {
-      runBatchBacktest()
-    }
-  }, [isHundredStrategiesModalOpen, results, isRunningBatch, runBatchBacktest])
+    if (isHundredStrategiesModalOpen) return
+    batchRef.current?.abort()
+    setIsRunningBatch(false)
+  }, [isHundredStrategiesModalOpen])
+  React.useEffect(() => () => batchRef.current?.abort(), [])
+
+  // Start the batch when the window opens
+  React.useEffect(() => {
+    if (isHundredStrategiesModalOpen) void runBatchBacktest()
+  }, [isHundredStrategiesModalOpen, runBatchBacktest])
 
   const handleLoadStrategy = (item: BenchmarkStrategyItem) => {
     loadStrategyIntoCanvas(item.strategyDSL)
@@ -169,7 +186,8 @@ export function HundredStrategiesModal() {
     }).sort((a, b) => {
       const resA = results[a.id]
       const resB = results[b.id]
-      if (!resA || !resB) return 0
+      if (sortBy === "id") return a.id.localeCompare(b.id)
+      if (!resA || !resB) return Number(!!resB) - Number(!!resA)
       if (sortBy === "return") return resB.totalReturnRaw - resA.totalReturnRaw
       if (sortBy === "sharpe") return (parseFloat(resB.sharpeRatio) || 0) - (parseFloat(resA.sharpeRatio) || 0)
       if (sortBy === "winRate") return resB.winRateRaw - resA.winRateRaw
@@ -188,7 +206,7 @@ export function HundredStrategiesModal() {
       case "Breakout & Squeeze": return "border-amber-500/30 bg-amber-500/10 text-amber-400"
       case "Order Flow & VWAP": return "border-cyan-500/30 bg-cyan-500/10 text-cyan-400"
       case "Multi-Timeframe": return "border-purple-500/30 bg-purple-500/10 text-purple-400"
-      case "Arbitrage & Grid": return "border-rose-500/30 bg-rose-500/10 text-rose-400"
+      case "Risk-Managed": return "border-rose-500/30 bg-rose-500/10 text-rose-400"
       default: return "border-bg-border bg-bg-elevated text-text-secondary"
     }
   }
@@ -211,11 +229,11 @@ export function HundredStrategiesModal() {
               <div className="flex items-center gap-2">
                 <h2 className="text-xl font-bold tracking-tight">100 Quant Strategies Benchmark Lab</h2>
                 <Badge className="bg-gradient-to-r from-cyan-500/20 to-blue-500/20 text-cyan-300 border border-cyan-500/40 text-[10px] uppercase font-bold">
-                  100/100 Institutional Algos
+                  {HUNDRED_QUANT_STRATEGIES.length} Strategies
                 </Badge>
               </div>
               <p className="text-xs text-text-secondary mt-0.5">
-                Scientific 90-day multi-asset backtest suite across 6 quantitative trading archetypes.
+                {labDays}-day backtests on closed Binance Spot candles across 6 trading styles. Fees 0.1%, slippage 0.03%. A good month is not evidence of a lasting edge.
               </p>
             </div>
           </div>
@@ -279,7 +297,7 @@ export function HundredStrategiesModal() {
               <div className={`text-xl font-bold font-mono ${avgReturn >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                 {avgReturn >= 0 ? `+${avgReturn.toFixed(1)}%` : `${avgReturn.toFixed(1)}%`}
               </div>
-              <div className="text-xs text-text-secondary mt-0.5">Across 100 tested algorithms</div>
+              <div className="text-xs text-text-secondary mt-0.5">Across {Object.keys(results).length} tested strategies</div>
             </div>
           </div>
 
@@ -309,7 +327,7 @@ export function HundredStrategiesModal() {
               <div className="text-xl font-bold font-mono text-purple-400">
                 {totalTrades.toLocaleString()}
               </div>
-              <div className="text-xs text-text-secondary mt-0.5">Simulated order executions</div>
+              <div className="text-xs text-text-secondary mt-0.5">Closed trades in the backtests</div>
             </div>
           </div>
         </div>
@@ -319,7 +337,7 @@ export function HundredStrategiesModal() {
           
           {/* Archetype Filter Tabs */}
           <div className="flex items-center gap-1.5 overflow-x-auto py-1 text-xs">
-            {(["ALL", "Trend Following", "Mean Reversion", "Breakout & Squeeze", "Order Flow & VWAP", "Multi-Timeframe", "Arbitrage & Grid"] as CategoryFilter[]).map((cat) => {
+            {(["ALL", "Trend Following", "Mean Reversion", "Breakout & Squeeze", "Order Flow & VWAP", "Multi-Timeframe", "Risk-Managed"] as CategoryFilter[]).map((cat) => {
               const isActive = categoryFilter === cat
               const count = cat === "ALL" 
                 ? HUNDRED_QUANT_STRATEGIES.length 
@@ -430,14 +448,14 @@ export function HundredStrategiesModal() {
                       <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] text-text-tertiary">
                         <span className="text-accent-blue font-mono font-medium">Trigger:</span>
                         <span className="truncate max-w-md">
-                          {(item.strategyDSL.entryConditions?.[0] as any)?.label || "Indicator Cross Trigger"}
+                          {conditionLabel(item.strategyDSL.entryConditions[0])}
                         </span>
-                        {(item.strategyDSL.exitConditions?.[0] as any)?.label && (
+                        {item.strategyDSL.exitConditions?.[0] && (
                           <>
                             <span className="text-text-tertiary/40">•</span>
                             <span className="text-rose-400 font-mono font-medium">Exit:</span>
                             <span className="truncate max-w-sm">
-                              {(item.strategyDSL.exitConditions?.[0] as any)?.label}
+                              {conditionLabel(item.strategyDSL.exitConditions[0])}
                             </span>
                           </>
                         )}
@@ -450,7 +468,7 @@ export function HundredStrategiesModal() {
                     {res ? (
                       <div className="grid grid-cols-4 gap-4 text-right">
                         <div>
-                          <div className="text-[10px] text-text-tertiary uppercase">Return</div>
+                          <div className="text-[10px] text-text-tertiary uppercase" title={`Tested on ${res.period}`}>Return</div>
                           <div className={`text-sm font-bold font-mono ${res.totalReturnRaw >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                             {res.totalReturn}
                           </div>
@@ -478,8 +496,8 @@ export function HundredStrategiesModal() {
                         </div>
                       </div>
                     ) : (
-                      <div className="text-xs text-text-tertiary italic">
-                        Pending simulation...
+                      <div className="text-xs text-text-tertiary italic max-w-xs text-right">
+                        {failures[item.id] ?? 'Waiting for candles...'}
                       </div>
                     )}
 
@@ -517,7 +535,7 @@ export function HundredStrategiesModal() {
         <div className="flex items-center justify-between px-6 py-3 border-t border-bg-border bg-bg-surface text-xs text-text-secondary shrink-0">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-            <span>All 100 strategies validated against AlgoRush DAG Engine schema & execution standards.</span>
+            <span>{Object.keys(failures).length ? `${Object.keys(failures).length} strategies could not be tested. Each one shows the reason.` : 'Every result comes from the same backtester as the builder.'}</span>
           </div>
 
           <div className="flex items-center gap-4 text-text-tertiary">

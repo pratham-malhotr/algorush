@@ -1,4 +1,9 @@
-import { StrategyDSL, Condition } from '../types/strategy';
+import type { StrategyDSL, Condition, Indicator, RiskParameters, Timeframe } from '../types/strategy';
+import { intervalMs, latestCloseTime, strategyConditions } from '../paper/market';
+import { advanceProtection, adverseExit, calculatePositionSize, markAccountRisk, priceAtGain, profitTargets, resolveRisk, riskAllowsEntry, simulationRiskError, usesAtrRisk, type PositionProtection } from './execution';
+import { calculateATR, indicatorSettings, indicatorWarmup, seriesFor } from './indicators';
+
+export { calculateBollingerBands, calculateCCI, calculateEMA, calculateHMA, calculateMACD, calculateRSI, calculateSMA, calculateStochastic, calculateWilliamsR, calculateWMA } from './indicators';
 
 export interface OHLCV {
   date: string;
@@ -63,7 +68,7 @@ export interface ExecutedTrade {
   fundingCost?: number;
   netPnl: number;
   pnlPercent: number;
-  reason: "TAKE_PROFIT" | "STOP_LOSS" | "SIGNAL_EXIT" | "TRAILING_STOP" | "LIQUIDATION" | "END_OF_DATA";
+  reason: "TAKE_PROFIT" | "STOP_LOSS" | "SIGNAL_EXIT" | "TRAILING_STOP" | "LIQUIDATION" | "RISK_LIMIT" | "END_OF_DATA";
 }
 
 export interface BacktestResult {
@@ -71,9 +76,9 @@ export interface BacktestResult {
   equityCurve: EquityPoint[];
   trades: ExecutedTrade[];
   monthlyReturns: { month: string; pnlPct: number }[];
+  executionIssue?: string;
 }
 
-/**
 /**
  * High-precision seeded pseudo-random number generator (SplitMix32 derivative).
  * Ensures 100% deterministic, non-random, reproducible historical market simulation.
@@ -91,9 +96,7 @@ function createSeededPRNG(seedStr: string): () => number {
   };
 }
 
-/**
- * Returns realistic current institutional spot baseline price and volatility for crypto assets.
- */
+/** Rough price levels for generated test candles. They are not market prices and must never be shown as such. */
 export function getRealisticAssetPrice(symbol?: string): { price: number; volatility: number } {
   if (!symbol) return { price: 83850, volatility: 0.020 };
   const s = symbol.toUpperCase().replace(/\s+/g, '');
@@ -130,24 +133,19 @@ export function generateMockData(
 ): OHLCV[] {
   const data: OHLCV[] = [];
   let currentPrice = Math.max(0.0001, startPrice);
-  const now = Date.now();
+  const frame = Object.hasOwn(intervalMs, timeframe) ? timeframe as Timeframe : '1h';
+  const timeStep = intervalMs[frame];
+  const end = latestCloseTime(frame, Date.now());
 
   const seed = seedKey || `${startPrice}_${timeframe}_${days}`;
   const rng = createSeededPRNG(seed);
 
   // Determine bar count based on lookback days and timeframe
-  let barsPerDay = 24;
-  if (timeframe === "1m") barsPerDay = 1440;
-  else if (timeframe === "5m") barsPerDay = 288;
-  else if (timeframe === "15m") barsPerDay = 96;
-  else if (timeframe === "1h") barsPerDay = 24;
-  else if (timeframe === "4h") barsPerDay = 6;
-  else if (timeframe === "1d") barsPerDay = 1;
+  const barsPerDay = intervalMs['1d'] / timeStep;
 
   // Cap max bars for browser performance while ensuring enough density
   const calculatedBars = Math.floor(days * barsPerDay);
-  const totalBars = Math.max(350, Math.min(1800, calculatedBars));
-  const timeStep = (days * 24 * 60 * 60 * 1000) / totalBars;
+  const totalBars = Math.max(2, Math.min(1800, calculatedBars));
 
   // Scale per-bar volatility and cycles by bar frequency
   const timeScale = Math.sqrt(Math.max(1, barsPerDay / 24));
@@ -156,12 +154,9 @@ export function generateMockData(
   const cycleFreq1 = (0.035 + rng() * 0.03) / timeScale;
   const cycleFreq2 = (0.012 + rng() * 0.015) / timeScale;
 
-  for (let i = totalBars; i >= 0; i--) {
-    const timestamp = now - i * timeStep;
-    const d = new Date(timestamp);
-    const date = totalBars > 500 
-      ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-      : `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ${d.getHours().toString().padStart(2, '0')}:00`;
+  for (let i = totalBars; i >= 1; i--) {
+    const timestamp = end - i * timeStep;
+    const date = new Date(timestamp).toISOString().slice(0, 16).replace('T', ' ');
     
     // Multi-frequency wave cycle with structural mean-reverting pull to prevent unbounded exponential drift
     trendAngle += cycleFreq1;
@@ -192,591 +187,309 @@ export function generateMockData(
   return data;
 }
 
-/**
- * Fetches real live historical Binance OHLCV candles with automatic fallback
- * to high-fidelity deterministic market replay data.
- */
-export async function getMarketBacktestData(
-  symbol: string = 'BTC/USDT',
-  timeframe: string = '15m',
-  days: number = 90
-): Promise<OHLCV[]> {
-  if (typeof window !== 'undefined') {
-    try {
-      const barsPerDay = timeframe === '1m' ? 1440 : timeframe === '5m' ? 288 : timeframe === '15m' ? 96 : timeframe === '1h' ? 24 : timeframe === '4h' ? 6 : 1;
-      const barsNeeded = Math.min(1000, Math.max(100, Math.floor(days * barsPerDay)));
-      const res = await fetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}&limit=${barsNeeded}`, {
-        signal: AbortSignal.timeout(3000)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.candles && json.candles.length >= 50) {
-          return json.candles;
-        }
-      }
-    } catch {
-      // Graceful fallback to deterministic market data
-    }
-  }
-  const { price, volatility } = getRealisticAssetPrice(symbol);
-  return generateMockData(days, price, timeframe, volatility, `${symbol}_${timeframe}_${days}`);
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// TECHNICAL INDICATOR CALCULATORS (ROBUST WITH ZERO NaN OUT OF BOUNDS)
-// ═══════════════════════════════════════════════════════════════════════════
-
-export function calculateSMA(series: number[], period: number): number[] {
-  const sma: number[] = new Array(series.length).fill(series[0]);
-  const p = Math.max(1, Math.min(period, series.length));
-  
-  let runningSum = 0;
-  for (let i = 0; i < series.length; i++) {
-    runningSum += series[i];
-    if (i >= p) runningSum -= series[i - p];
-    const count = Math.min(i + 1, p);
-    sma[i] = runningSum / count;
-  }
-  return sma;
-}
-
-export function calculateEMA(series: number[], period: number): number[] {
-  const ema: number[] = new Array(series.length).fill(series[0]);
-  if (series.length === 0) return ema;
-  
-  const p = Math.max(1, Math.min(period, series.length));
-  const k = 2 / (p + 1);
-  ema[0] = series[0];
-  for (let i = 1; i < series.length; i++) {
-    ema[i] = series[i] * k + ema[i - 1] * (1 - k);
-  }
-  return ema;
-}
-
-export function calculateWMA(series: number[], period: number): number[] {
-  const wma: number[] = new Array(series.length).fill(series[0]);
-  const p = Math.max(1, Math.min(period, series.length));
-
-  for (let i = 0; i < series.length; i++) {
-    const curP = Math.min(p, i + 1);
-    const denominator = (curP * (curP + 1)) / 2;
-    let sum = 0;
-    for (let j = 0; j < curP; j++) {
-      sum += series[i - curP + 1 + j] * (j + 1);
-    }
-    wma[i] = sum / denominator;
-  }
-  return wma;
-}
-
-export function calculateHMA(series: number[], period: number): number[] {
-  const p = Math.max(2, period);
-  const halfPeriod = Math.max(1, Math.floor(p / 2));
-  const sqrtPeriod = Math.max(1, Math.floor(Math.sqrt(p)));
-  
-  const wmaHalf = calculateWMA(series, halfPeriod);
-  const wmaFull = calculateWMA(series, p);
-  const rawHma: number[] = new Array(series.length).fill(series[0]);
-
-  for (let i = 0; i < series.length; i++) {
-    rawHma[i] = 2 * wmaHalf[i] - wmaFull[i];
-  }
-  return calculateWMA(rawHma, sqrtPeriod);
-}
-
-export function calculateRSI(series: number[], period: number = 14): number[] {
-  const rsi: number[] = new Array(series.length).fill(50);
-  const p = Math.max(1, period);
-  if (series.length <= 1) return rsi;
-
-  let gains = 0, losses = 0;
-  const warmup = Math.min(p, series.length - 1);
-  for (let i = 1; i <= warmup; i++) {
-    const diff = series[i] - series[i - 1];
-    if (diff >= 0) gains += diff;
-    else losses -= diff;
-  }
-
-  let avgGain = gains / (warmup || 1);
-  let avgLoss = losses / (warmup || 1);
-  rsi[warmup] = avgLoss === 0 ? 100 : 100 - (100 / (1 + avgGain / avgLoss));
-
-  for (let i = warmup + 1; i < series.length; i++) {
-    const diff = series[i] - series[i - 1];
-    const gain = diff >= 0 ? diff : 0;
-    const loss = diff < 0 ? -diff : 0;
-
-    avgGain = (avgGain * (p - 1) + gain) / p;
-    avgLoss = (avgLoss * (p - 1) + loss) / p;
-
-    rsi[i] = avgLoss === 0 ? 100 : 100 - (100 / (1 + avgGain / (avgLoss || 0.0001)));
-  }
-  return rsi;
-}
-
-function calculateATR(highs: number[], lows: number[], closes: number[], period: number = 14): number[] {
-  const p = Math.max(1, period);
-  const atr: number[] = new Array(closes.length).fill(highs[0] - lows[0]);
-  if (closes.length <= 1) return atr;
-
-  const trs: number[] = [highs[0] - lows[0]];
-  for (let i = 1; i < closes.length; i++) {
-    const tr = Math.max(
-      highs[i] - lows[i],
-      Math.abs(highs[i] - closes[i - 1]),
-      Math.abs(lows[i] - closes[i - 1])
-    );
-    trs.push(tr);
-  }
-
-  let sum = 0;
-  const warmup = Math.min(p, trs.length);
-  for (let i = 0; i < warmup; i++) sum += trs[i];
-  atr[warmup - 1] = sum / warmup;
-
-  for (let i = warmup; i < closes.length; i++) {
-    atr[i] = (atr[i - 1] * (p - 1) + trs[i]) / p;
-  }
-  return atr;
-}
-
-export function calculateBollingerBands(closes: number[], period: number = 20, stdDevMultiplier: number = 2.0) {
-  const p = Math.max(2, period);
-  const sma = calculateSMA(closes, p);
-  const upper: number[] = new Array(closes.length).fill(closes[0]);
-  const lower: number[] = new Array(closes.length).fill(closes[0]);
-  const width: number[] = new Array(closes.length).fill(0);
-
-  for (let i = 0; i < closes.length; i++) {
-    const windowStart = Math.max(0, i - p + 1);
-    const windowCount = i - windowStart + 1;
-    let variance = 0;
-    for (let j = windowStart; j <= i; j++) {
-      variance += Math.pow(closes[j] - sma[i], 2);
-    }
-    const stdDev = Math.sqrt(variance / windowCount);
-    upper[i] = sma[i] + stdDevMultiplier * stdDev;
-    lower[i] = sma[i] - stdDevMultiplier * stdDev;
-    width[i] = sma[i] > 0 ? (upper[i] - lower[i]) / sma[i] : 0;
-  }
-  return { middle: sma, upper, lower, width };
-}
-
-export function calculateMACD(closes: number[], fastPeriod: number = 12, slowPeriod: number = 26, signalPeriod: number = 9) {
-  const fastEma = calculateEMA(closes, fastPeriod);
-  const slowEma = calculateEMA(closes, slowPeriod);
-  const macdLine: number[] = new Array(closes.length).fill(0);
-
-  for (let i = 0; i < closes.length; i++) {
-    macdLine[i] = fastEma[i] - slowEma[i];
-  }
-
-  const signalLine = calculateEMA(macdLine, signalPeriod);
-  const histogram: number[] = new Array(closes.length).fill(0);
-
-  for (let i = 0; i < closes.length; i++) {
-    histogram[i] = macdLine[i] - signalLine[i];
-  }
-
-  return { macdLine, signalLine, histogram };
-}
-
-function calculateVWAP(data: OHLCV[]): number[] {
-  const vwap: number[] = new Array(data.length).fill(data[0].close);
-  let cumVol = 0;
-  let cumVolPrice = 0;
-
-  for (let i = 0; i < data.length; i++) {
-    const typicalPrice = (data[i].high + data[i].low + data[i].close) / 3;
-    cumVolPrice += typicalPrice * data[i].volume;
-    cumVol += data[i].volume;
-    vwap[i] = cumVol > 0 ? cumVolPrice / cumVol : typicalPrice;
-  }
-  return vwap;
-}
-
-function calculateSupertrend(highs: number[], lows: number[], closes: number[], period: number = 10, multiplier: number = 3.0): number[] {
-  const atr = calculateATR(highs, lows, closes, period);
-  const st: number[] = new Array(closes.length).fill(closes[0]);
-
-  let isTrendUp = true;
-  for (let i = 1; i < closes.length; i++) {
-    const hl2 = (highs[i] + lows[i]) / 2;
-    const atrVal = atr[i] || (highs[i] - lows[i]);
-    const upperBand = hl2 + multiplier * atrVal;
-    const lowerBand = hl2 - multiplier * atrVal;
-
-    if (closes[i] > (st[i - 1] || upperBand)) isTrendUp = true;
-    else if (closes[i] < (st[i - 1] || lowerBand)) isTrendUp = false;
-
-    st[i] = isTrendUp ? lowerBand : upperBand;
-  }
-  return st;
-}
-
-function calculateStochastic(highs: number[], lows: number[], closes: number[], period: number = 14, smoothK: number = 3, smoothD: number = 3) {
-  const p = Math.max(2, period);
-  const kRaw: number[] = new Array(closes.length).fill(50);
-
-  for (let i = 0; i < closes.length; i++) {
-    const windowStart = Math.max(0, i - p + 1);
-    let highestHigh = -Infinity;
-    let lowestLow = Infinity;
-    for (let j = windowStart; j <= i; j++) {
-      if (highs[j] > highestHigh) highestHigh = highs[j];
-      if (lows[j] < lowestLow) lowestLow = lows[j];
-    }
-    const range = highestHigh - lowestLow;
-    kRaw[i] = range === 0 ? 50 : ((closes[i] - lowestLow) / range) * 100;
-  }
-
-  const k = calculateSMA(kRaw, smoothK);
-  const d = calculateSMA(k, smoothD);
-  return { k, d };
-}
-
-function calculateADX(highs: number[], lows: number[], closes: number[], period: number = 14): number[] {
-  const p = Math.max(2, period);
-  const adx: number[] = new Array(closes.length).fill(25);
-  if (closes.length <= p) return adx;
-
-  const trs: number[] = [highs[0] - lows[0]];
-  const plusDM: number[] = [0];
-  const minusDM: number[] = [0];
-
-  for (let i = 1; i < closes.length; i++) {
-    const tr = Math.max(
-      highs[i] - lows[i],
-      Math.abs(highs[i] - closes[i - 1]),
-      Math.abs(lows[i] - closes[i - 1])
-    );
-    const upMove = highs[i] - highs[i - 1];
-    const downMove = lows[i - 1] - lows[i];
-
-    trs.push(tr);
-    plusDM.push(upMove > downMove && upMove > 0 ? upMove : 0);
-    minusDM.push(downMove > upMove && downMove > 0 ? downMove : 0);
-  }
-
-  const dx: number[] = new Array(closes.length).fill(25);
-  const smoothTR = calculateSMA(trs, p);
-  const smoothPlusDM = calculateSMA(plusDM, p);
-  const smoothMinusDM = calculateSMA(minusDM, p);
-
-  for (let i = 0; i < closes.length; i++) {
-    const trVal = smoothTR[i] || 1;
-    const plusDI = (smoothPlusDM[i] / trVal) * 100;
-    const minusDI = (smoothMinusDM[i] / trVal) * 100;
-    const diSum = plusDI + minusDI;
-    dx[i] = diSum === 0 ? 0 : (Math.abs(plusDI - minusDI) / diSum) * 100;
-  }
-
-  return calculateEMA(dx, p);
-}
-
-function calculateCCI(highs: number[], lows: number[], closes: number[], period: number = 20): number[] {
-  const p = Math.max(2, period);
-  const cci: number[] = new Array(closes.length).fill(0);
-  const tp: number[] = closes.map((c, i) => (highs[i] + lows[i] + c) / 3);
-  const smaTP = calculateSMA(tp, p);
-
-  for (let i = 0; i < closes.length; i++) {
-    const windowStart = Math.max(0, i - p + 1);
-    const count = i - windowStart + 1;
-    let meanDev = 0;
-    for (let j = windowStart; j <= i; j++) {
-      meanDev += Math.abs(tp[j] - smaTP[i]);
-    }
-    meanDev /= count;
-    cci[i] = meanDev === 0 ? 0 : (tp[i] - smaTP[i]) / (0.015 * meanDev);
-  }
-  return cci;
-}
-
-function calculateOBV(closes: number[], volumes: number[]): number[] {
-  const obv: number[] = new Array(closes.length).fill(0);
-  for (let i = 1; i < closes.length; i++) {
-    if (closes[i] > closes[i - 1]) obv[i] = obv[i - 1] + volumes[i];
-    else if (closes[i] < closes[i - 1]) obv[i] = obv[i - 1] - volumes[i];
-    else obv[i] = obv[i - 1];
-  }
-  return obv;
-}
-
-function calculateWilliamsR(highs: number[], lows: number[], closes: number[], period: number = 14): number[] {
-  const p = Math.max(2, period);
-  const r: number[] = new Array(closes.length).fill(-50);
-
-  for (let i = 0; i < closes.length; i++) {
-    const windowStart = Math.max(0, i - p + 1);
-    let hh = -Infinity;
-    let ll = Infinity;
-    for (let j = windowStart; j <= i; j++) {
-      if (highs[j] > hh) hh = highs[j];
-      if (lows[j] < ll) ll = lows[j];
-    }
-    const range = hh - ll;
-    r[i] = range === 0 ? -50 : -100 * ((hh - closes[i]) / range);
-  }
-  return r;
-}
-
-function calculateIchimoku(highs: number[], lows: number[], conversion: number = 9, base: number = 26) {
-  const tenkan: number[] = new Array(highs.length).fill(highs[0]);
-  const kijun: number[] = new Array(highs.length).fill(highs[0]);
-
-  const getMid = (arrH: number[], arrL: number[], start: number, end: number) => {
-    let maxH = -Infinity, minL = Infinity;
-    for (let k = start; k <= end; k++) {
-      if (arrH[k] > maxH) maxH = arrH[k];
-      if (arrL[k] < minL) minL = arrL[k];
-    }
-    return (maxH + minL) / 2;
-  };
-
-  for (let i = 0; i < highs.length; i++) {
-    const tStart = Math.max(0, i - conversion + 1);
-    const kStart = Math.max(0, i - base + 1);
-    tenkan[i] = getMid(highs, lows, tStart, i);
-    kijun[i] = getMid(highs, lows, kStart, i);
-  }
-  return { tenkan, kijun };
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // MULTI-TIMEFRAME RESAMPLING
 // ═══════════════════════════════════════════════════════════════════════════
 
-function getResampleMultiplier(targetTf: string): number {
-  if (targetTf === '1m') return 1;
-  if (targetTf === '5m') return 5;
-  if (targetTf === '15m') return 15;
-  if (targetTf === '1h') return 60;
-  if (targetTf === '4h') return 240;
-  if (targetTf === '1d') return 1440;
-  return 1;
-}
+export type CandleSeries = Partial<Record<Timeframe, OHLCV[]>>;
 
-/**
- * Resamples OHLCV series to higher timeframes for multi-timeframe condition evaluation.
- */
-function resampleOHLCV(data: OHLCV[], targetTf: string): OHLCV[] {
-  const factor = getResampleMultiplier(targetTf);
-  if (factor <= 1 || data.length === 0) return data;
+function resampleOHLCV(data: OHLCV[], base: Timeframe, target: Timeframe): OHLCV[] {
+  const duration = intervalMs[base];
+  const count = intervalMs[target] / duration;
+  if (!Number.isInteger(count) || count < 2) return [];
 
-  const resampled: OHLCV[] = [];
-  const chunkFactor = Math.max(1, Math.min(12, Math.floor(factor / 5)));
-
-  for (let i = 0; i < data.length; i += chunkFactor) {
-    const chunk = data.slice(i, i + chunkFactor);
-    if (chunk.length === 0) continue;
-
-    const open = chunk[0].open;
-    const close = chunk[chunk.length - 1].close;
-    let high = -Infinity;
-    let low = Infinity;
-    let volume = 0;
-
-    chunk.forEach(c => {
-      if (c.high > high) high = c.high;
-      if (c.low < low) low = c.low;
-      volume += c.volume;
+  const merged: OHLCV[] = [];
+  for (let i = 0; i + count <= data.length; i++) {
+    const start = data[i].timestamp;
+    if (start !== latestCloseTime(target, start)) continue;
+    const bars = data.slice(i, i + count);
+    if (bars.some((bar, j) => bar.timestamp !== start + j * duration)) continue;
+    merged.push({
+      ...bars[0],
+      close: bars[count - 1].close,
+      high: Math.max(...bars.map(bar => bar.high)),
+      low: Math.min(...bars.map(bar => bar.low)),
+      volume: bars.reduce((total, bar) => total + bar.volume, 0),
     });
-
-    resampled.push({
-      date: chunk[chunk.length - 1].date,
-      timestamp: chunk[chunk.length - 1].timestamp,
-      open,
-      high,
-      low,
-      close,
-      volume
-    });
+    i += count - 1;
   }
-  return resampled;
+  return merged;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // DYNAMIC INDICATOR VALUE RESOLVER
 // ═══════════════════════════════════════════════════════════════════════════
 
+export type Direction = 1 | -1;
+
+interface SignalState {
+  enteredAt?: number;
+  lastTradeAt?: number;
+}
+
+interface TradeSignalClock {
+  timestamp: number;
+  previousTimestamp?: number;
+  includeCandleOnly: boolean;
+}
+
+function isElapsedTime(operand: Condition['right']): boolean {
+  return typeof operand === 'object' && (operand.type === 'TIME_SINCE_ENTRY' || operand.type === 'TIME_SINCE_LAST_TRADE');
+}
+
+export function conditionUsesElapsedTime(condition: Condition): boolean {
+  return isElapsedTime(condition.left) || isElapsedTime(condition.right);
+}
+
+export const candleIndicators = new Set([
+  'PRICE', 'VOLUME', 'TIME_SINCE_ENTRY', 'TIME_SINCE_LAST_TRADE',
+  'SMA', 'EMA', 'WMA', 'HMA', 'RSI', 'ATR', 'VOLUME_SMA',
+  'BOLLINGER_UPPER', 'BOLLINGER_LOWER', 'BOLLINGER_MIDDLE', 'MACD',
+  'MACD_SIGNAL', 'MACD_HISTOGRAM', 'VWAP', 'SUPERTREND', 'STOCHASTIC_K',
+  'STOCHASTIC_D', 'ADX', 'CCI', 'OBV', 'WILLIAMS_R', 'ICHIMOKU_TENKAN',
+  'ICHIMOKU_KIJUN', 'CHANGE_PCT', 'DONCHIAN_HIGH', 'DONCHIAN_LOW', 'KELTNER_UPPER', 'KELTNER_LOWER',
+  'DEMA', 'TEMA', 'BOLLINGER_WIDTH', 'BOLLINGER_PERCENT_B', 'BOLLINGER_WIDTH_PERCENTILE', 'KELTNER_MIDDLE', 'DONCHIAN_MIDDLE',
+  'HIGHEST', 'LOWEST', 'ICHIMOKU_SENKOU_A', 'ICHIMOKU_SENKOU_B', 'PLUS_DI', 'MINUS_DI', 'STOCH_RSI_K', 'STOCH_RSI_D', 'MFI', 'CMF',
+  'ZSCORE', 'SLOPE', 'ATR_PERCENT', 'ATR_PERCENTILE', 'CHOPPINESS', 'AROON_UP', 'AROON_DOWN', 'PSAR', 'CHANDELIER_LONG', 'CHANDELIER_SHORT',
+  'SESSION_VWAP', 'RSI_DIVERGENCE', 'BULLISH_ENGULFING', 'BEARISH_ENGULFING', 'HAMMER', 'SHOOTING_STAR', 'INSIDE_BAR',
+]);
+
+/** Closed candles required for this indicator, including its configured offset. */
+export function indicatorRequiredCandles(indicator: Indicator, timeframe: Timeframe = indicator.timeframe ?? '15m'): number {
+  return indicatorWarmup(indicator.type, indicatorSettings(indicator), intervalMs[timeframe]) + (indicator.offset ?? 0);
+}
+
+export function strategyLookbackByTimeframe(strategy: StrategyDSL): Map<Timeframe, number> {
+  const base = strategy.timeframe ?? '15m';
+  const filterBars = strategy.filters?.some(filter => filter.volumeFilterMinSMA !== undefined) ? 21
+    : strategy.filters?.some(filter => filter.minVolatilityATR !== undefined || filter.maxVolatilityATR !== undefined) ? 14 : 2;
+  const riskBars = usesAtrRisk(strategy.riskParameters) ? strategy.riskParameters.atrPeriod ?? 14 : 2;
+  const frames = new Map<Timeframe, number>([[base, Math.max(filterBars, riskBars)]]);
+  for (const condition of strategyConditions(strategy)) {
+    const indicators = typeof condition.right === 'object' ? [condition.left, condition.right] : [condition.left];
+    for (const indicator of indicators) {
+      const timeframe = indicator.timeframe ?? base;
+      const needed = indicatorRequiredCandles(indicator, timeframe) + Number(condition.comparator.startsWith('CROSSES_'));
+      frames.set(timeframe, Math.max(frames.get(timeframe) ?? 2, needed));
+    }
+  }
+  return frames;
+}
+
+/** The value at one candle. Every indicator the evaluator or a chart reads comes through here. */
 function evaluateIndicatorValue(
-  ind: any, 
-  candleIdx: number, 
-  data: OHLCV[], 
-  calcCache: Record<string, number[]>,
-  stateInfo?: { entryIndex?: number; lastTradeIndex?: number; entryPrice?: number }
+  ind: Indicator,
+  targetIdx: number,
+  data: OHLCV[],
+  calcCache: Map<string, number[]>,
 ): number {
-  if (!ind || ind.type === 'PRICE') return data[candleIdx].close;
-  if (ind.type === 'OPEN') return data[candleIdx].open;
-  if (ind.type === 'HIGH') return data[candleIdx].high;
-  if (ind.type === 'LOW') return data[candleIdx].low;
-  if (ind.type === 'VOLUME') return data[candleIdx].volume;
-  
-  if (ind.type === 'TIME_SINCE_ENTRY') {
-    if (stateInfo?.entryIndex !== undefined && stateInfo.entryIndex >= 0) {
-      return (candleIdx - stateInfo.entryIndex) * 300; // 5 min bars = 300 sec
-    }
-    return 0;
+  const offset = ind.offset ?? 0;
+  targetIdx -= offset;
+  if (!Number.isInteger(offset) || offset < 0 || targetIdx < 0 || !data[targetIdx]) return NaN;
+  if (!candleIndicators.has(ind.type) || ind.type.startsWith('TIME_SINCE_')) return NaN;
+
+  const cacheKey = JSON.stringify([ind.type, ind.source, Object.entries(ind.parameters ?? {}).sort()]);
+  let series = calcCache.get(cacheKey);
+  if (!series) {
+    series = seriesFor(ind, data);
+    calcCache.set(cacheKey, series);
   }
-  
-  if (ind.type === 'TIME_SINCE_LAST_TRADE') {
-    if (stateInfo?.lastTradeIndex !== undefined && stateInfo.lastTradeIndex >= 0) {
-      return (candleIdx - stateInfo.lastTradeIndex) * 300;
+  return (series[targetIdx] ?? NaN) * (ind.parameters?.factor ?? 1);
+}
+
+/** One value per bar, exactly as the evaluator reads it: NaN until warm, with offset and factor applied. Bars use the indicator's own timeframe. */
+export function indicatorSeries(indicator: Indicator, bars: OHLCV[]): number[] {
+  const cache = new Map<string, number[]>();
+  return bars.map((_, index) => evaluateIndicatorValue(indicator, index, bars, cache));
+}
+
+export function compareConditionValues(
+  left: number, right: number, comparator: Condition['comparator'], previous?: () => [number, number],
+): boolean {
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
+  switch (comparator) {
+    case 'GREATER_THAN': return left > right;
+    case 'LESS_THAN': return left < right;
+    case 'EQUAL': return left === right || Math.abs(left - right) < 1e-8 * Math.min(1, Math.max(Math.abs(left), Math.abs(right)));
+    case 'GREATER_THAN_OR_EQUAL': return left >= right;
+    case 'LESS_THAN_OR_EQUAL': return left <= right;
+    case 'CROSSES_ABOVE':
+    case 'CROSSES_BELOW': {
+      if (!previous) return false;
+      const [previousLeft, previousRight] = previous();
+      if (!Number.isFinite(previousLeft) || !Number.isFinite(previousRight)) return false;
+      return comparator === 'CROSSES_ABOVE'
+        ? previousLeft <= previousRight && left > right
+        : previousLeft >= previousRight && left < right;
     }
-    return 86400;
+    default: return false;
+  }
+}
+
+export function createCandleEvaluator(base: Timeframe, data: OHLCV[], externalSeries: CandleSeries = {}) {
+  const series: CandleSeries = { ...externalSeries, [base]: data };
+  const caches = new Map<Timeframe, Map<string, number[]>>();
+
+  function resolve(operand: Condition['right'], candleAt: number | undefined, timerAt: number | undefined, state: SignalState): number {
+    if (typeof operand === 'number') return operand;
+    if (typeof operand === 'string') return operand.trim() ? Number(operand) : NaN;
+    if (operand.type === 'TIME_SINCE_ENTRY' || operand.type === 'TIME_SINCE_LAST_TRADE') {
+      const start = operand.type === 'TIME_SINCE_ENTRY' ? state.enteredAt : state.lastTradeAt;
+      return start === undefined || timerAt === undefined || timerAt < start ? NaN : (timerAt - start) / 1000 * (operand.parameters?.factor ?? 1);
+    }
+    if (candleAt === undefined) return NaN;
+
+    const timeframe = operand.timeframe ?? base;
+    const bars = series[timeframe] ??= resampleOHLCV(data, base, timeframe);
+    let cache = caches.get(timeframe);
+    if (!cache) {
+      cache = new Map();
+      caches.set(timeframe, cache);
+    }
+
+    // Select the last candle that had fully closed as of this signal.
+    let start = 0;
+    let end = bars.length;
+    while (start < end) {
+      const mid = Math.floor((start + end) / 2);
+      if (bars[mid].timestamp + intervalMs[timeframe] <= candleAt) start = mid + 1;
+      else end = mid;
+    }
+    const last = bars[start - 1];
+    if (!last || candleAt - last.timestamp >= 2 * intervalMs[timeframe]) return NaN;
+    return evaluateIndicatorValue(operand, start - 1, bars, cache);
   }
 
-  if (ind.type === 'UNREALIZED_PNL_PCT') {
-    if (stateInfo?.entryPrice && stateInfo.entryPrice > 0) {
-      return ((data[candleIdx].close - stateInfo.entryPrice) / stateInfo.entryPrice) * 100;
-    }
-    return 0;
-  }
-
-  const offset = ind.offset || 0;
-  const targetIdx = Math.max(0, candleIdx - offset);
-  const period = ind.parameters?.period || ind.parameters?.fast || 14;
-  const multiplier = ind.parameters?.multiplier || ind.parameters?.slow || 2.0;
-  const signal = ind.parameters?.signal || 9;
-  const timeframe = ind.timeframe || 'current';
-
-  const cacheKey = `${ind.type}_${period}_${multiplier}_${signal}_${timeframe}`;
-
-  if (!calcCache[cacheKey]) {
-    // Multi-timeframe support
-    let evalData = data;
-    if (timeframe !== 'current' && timeframe !== '5m') {
-      evalData = resampleOHLCV(data, timeframe);
-    }
-
-    const closes = evalData.map(d => d.close);
-    const highs = evalData.map(d => d.high);
-    const lows = evalData.map(d => d.low);
-    const volumes = evalData.map(d => d.volume);
-
-    let rawIndicatorSeries: number[] = [];
-
-    if (ind.type === 'SMA') rawIndicatorSeries = calculateSMA(closes, period);
-    else if (ind.type === 'EMA') rawIndicatorSeries = calculateEMA(closes, period);
-    else if (ind.type === 'WMA') rawIndicatorSeries = calculateWMA(closes, period);
-    else if (ind.type === 'HMA') rawIndicatorSeries = calculateHMA(closes, period);
-    else if (ind.type === 'RSI') rawIndicatorSeries = calculateRSI(closes, period);
-    else if (ind.type === 'ATR') rawIndicatorSeries = calculateATR(highs, lows, closes, period);
-    else if (ind.type === 'VOLUME_SMA') rawIndicatorSeries = calculateSMA(volumes, period);
-    else if (ind.type === 'BOLLINGER_UPPER') rawIndicatorSeries = calculateBollingerBands(closes, period, multiplier).upper;
-    else if (ind.type === 'BOLLINGER_LOWER') rawIndicatorSeries = calculateBollingerBands(closes, period, multiplier).lower;
-    else if (ind.type === 'BOLLINGER_MIDDLE') rawIndicatorSeries = calculateBollingerBands(closes, period, multiplier).middle;
-    else if (ind.type === 'BOLLINGER_WIDTH') rawIndicatorSeries = calculateBollingerBands(closes, period, multiplier).width;
-    else if (ind.type === 'MACD') rawIndicatorSeries = calculateMACD(closes, ind.parameters?.fast || 12, ind.parameters?.slow || 26, signal).macdLine;
-    else if (ind.type === 'MACD_SIGNAL') rawIndicatorSeries = calculateMACD(closes, ind.parameters?.fast || 12, ind.parameters?.slow || 26, signal).signalLine;
-    else if (ind.type === 'MACD_HISTOGRAM') rawIndicatorSeries = calculateMACD(closes, ind.parameters?.fast || 12, ind.parameters?.slow || 26, signal).histogram;
-    else if (ind.type === 'VWAP') rawIndicatorSeries = calculateVWAP(evalData);
-    else if (ind.type === 'SUPERTREND') rawIndicatorSeries = calculateSupertrend(highs, lows, closes, period, multiplier);
-    else if (ind.type === 'STOCHASTIC_K') rawIndicatorSeries = calculateStochastic(highs, lows, closes, period).k;
-    else if (ind.type === 'STOCHASTIC_D') rawIndicatorSeries = calculateStochastic(highs, lows, closes, period).d;
-    else if (ind.type === 'ADX') rawIndicatorSeries = calculateADX(highs, lows, closes, period);
-    else if (ind.type === 'CCI') rawIndicatorSeries = calculateCCI(highs, lows, closes, period);
-    else if (ind.type === 'OBV') rawIndicatorSeries = calculateOBV(closes, volumes);
-    else if (ind.type === 'WILLIAMS_R') rawIndicatorSeries = calculateWilliamsR(highs, lows, closes, period);
-    else if (ind.type === 'ICHIMOKU_TENKAN') rawIndicatorSeries = calculateIchimoku(highs, lows, ind.parameters?.conversion || 9, ind.parameters?.base || 26).tenkan;
-    else if (ind.type === 'ICHIMOKU_KIJUN') rawIndicatorSeries = calculateIchimoku(highs, lows, ind.parameters?.conversion || 9, ind.parameters?.base || 26).kijun;
-    else if (ind.type === 'FUNDING_RATE') rawIndicatorSeries = data.map((_, i) => Math.sin(i / 12) * 0.0002);
-    else if (ind.type === 'ORDERBOOK_IMBALANCE') rawIndicatorSeries = data.map((_, i) => 50 + Math.sin(i / 6) * 22);
-    else rawIndicatorSeries = closes;
-
-    // If resampled, align back to full candle length
-    if (rawIndicatorSeries.length !== data.length) {
-      const aligned: number[] = new Array(data.length);
-      const ratio = rawIndicatorSeries.length / data.length;
-      for (let k = 0; k < data.length; k++) {
-        const mappedIdx = Math.min(rawIndicatorSeries.length - 1, Math.floor(k * ratio));
-        aligned[k] = rawIndicatorSeries[mappedIdx];
+  return (conditions: Condition[], index: number, state: SignalState = {}, gate: boolean | number = false,
+    options: { allowInitialCooldown?: boolean; tradeClock?: TradeSignalClock } = {}): boolean => {
+    const candle = data[index];
+    const { allowInitialCooldown, tradeClock } = options;
+    if (conditions.length === 0 || (!candle && !tradeClock)) return false;
+    const closeAt = candle ? candle.timestamp + intervalMs[base] : undefined;
+    const candleAt = tradeClock && closeAt !== undefined && closeAt > tradeClock.timestamp ? undefined : closeAt;
+    const timerAt = tradeClock?.timestamp ?? candleAt;
+    function matches({ left, right, comparator }: Condition, timed: boolean): boolean {
+      const leftValue = resolve(left, candleAt, timerAt, state);
+      const rightValue = resolve(right, candleAt, timerAt, state);
+      if (allowInitialCooldown && state.lastTradeAt === undefined) {
+        // A minimum time between fills imposes no delay before the first fill.
+        if (left.type === 'TIME_SINCE_LAST_TRADE' && Number.isFinite(rightValue) &&
+            (comparator === 'GREATER_THAN' || comparator === 'GREATER_THAN_OR_EQUAL')) return true;
+        if (typeof right === 'object' && right.type === 'TIME_SINCE_LAST_TRADE' && Number.isFinite(leftValue) &&
+            (comparator === 'LESS_THAN' || comparator === 'LESS_THAN_OR_EQUAL')) return true;
       }
-      calcCache[cacheKey] = aligned;
-    } else {
-      calcCache[cacheKey] = rawIndicatorSeries;
+      return compareConditionValues(leftValue, rightValue, comparator, () => {
+        if (tradeClock && timed) {
+          const previous = tradeClock.previousTimestamp;
+          const previousCandle = candleAt === undefined || previous === undefined ? undefined : Math.min(candleAt, previous);
+          return [resolve(left, previousCandle, previous, state), resolve(right, previousCandle, previous, state)];
+        }
+        const leftDuration = intervalMs[left.timeframe ?? base];
+        const rightDuration = typeof right === 'object' ? intervalMs[right.timeframe ?? base] : leftDuration;
+        const previous = candleAt === undefined ? undefined : candleAt - Math.min(intervalMs[base], leftDuration, rightDuration);
+        return [resolve(left, previous, previous, state), resolve(right, previous, previous, state)];
+      });
     }
-  }
 
-  const series = calcCache[cacheKey];
-  const val = series ? series[targetIdx] : data[targetIdx].close;
-  return isNaN(val) ? data[targetIdx].close : val;
+    // A score gate assigns one point to each true condition. Required conditions must hold and earn no points.
+    if (typeof gate === 'number') return gate > 0 && conditions.every(condition => !condition.required || matches(condition, false)) &&
+      conditions.filter(condition => !condition.required && matches(condition, false)).length >= gate;
+    if (gate) return conditions.some(condition => matches(condition, false));
+    let group = true;
+    let groupHasTimer = false;
+    for (const [i, condition] of conditions.entries()) {
+      const timed = conditionUsesElapsedTime(condition);
+      groupHasTimer ||= timed;
+      group = group && matches(condition, timed);
+      // In the stored DSL the connector belongs to the preceding condition.
+      if (i === conditions.length - 1 || condition.logicalOperator === 'OR') {
+        if (group && (!tradeClock || tradeClock.includeCandleOnly || groupHasTimer)) return true;
+        group = true;
+        groupHasTimer = false;
+      }
+    }
+    return false;
+  };
 }
 
-function evaluateCondition(
-  cond: Condition, 
-  idx: number, 
-  data: OHLCV[], 
-  calcCache: Record<string, number[]>,
-  stateInfo?: { entryIndex?: number; lastTradeIndex?: number; entryPrice?: number }
-): boolean {
-  const leftVal = evaluateIndicatorValue(cond.left, idx, data, calcCache, stateInfo);
-  let rightVal = 0;
+const marketHours = {
+  LONDON: { clock: new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Europe/London' }), open: 8, close: 17 },
+  NEW_YORK: { clock: new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'America/New_York' }), open: 8, close: 17 },
+  TOKYO: { clock: new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Tokyo' }), open: 9, close: 18 },
+  SYDNEY: { clock: new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Australia/Sydney' }), open: 8, close: 17 },
+};
 
-  if (typeof cond.right === 'object' && cond.right !== null && 'type' in cond.right) {
-    rightVal = evaluateIndicatorValue(cond.right, idx, data, calcCache, stateInfo);
-  } else if (typeof cond.right === 'number') {
-    rightVal = cond.right;
-  } else if (typeof cond.right === 'string') {
-    rightVal = parseFloat(cond.right) || 0;
-  }
-
-  if (isNaN(leftVal) || isNaN(rightVal)) return false;
-
-  const comp = cond.comparator as string;
-  if (comp === 'GREATER_THAN' || comp === '>') return leftVal > rightVal;
-  if (comp === 'LESS_THAN' || comp === '<') return leftVal < rightVal;
-  if (comp === 'EQUAL' || comp === '==') return Math.abs(leftVal - rightVal) < 0.0001;
-  if (comp === 'GREATER_THAN_OR_EQUAL' || comp === '>=') return leftVal >= rightVal;
-  if (comp === 'LESS_THAN_OR_EQUAL' || comp === '<=') return leftVal <= rightVal;
-
-  if (comp === 'CROSSES_ABOVE') {
-    if (idx < 1) return false;
-    const prevLeft = evaluateIndicatorValue(cond.left, idx - 1, data, calcCache, stateInfo);
-    const prevRight = typeof cond.right === 'object' && cond.right !== null ? evaluateIndicatorValue(cond.right, idx - 1, data, calcCache, stateInfo) : rightVal;
-    return leftVal > rightVal && prevLeft <= prevRight;
-  }
-
-  if (comp === 'CROSSES_BELOW') {
-    if (idx < 1) return false;
-    const prevLeft = evaluateIndicatorValue(cond.left, idx - 1, data, calcCache, stateInfo);
-    const prevRight = typeof cond.right === 'object' && cond.right !== null ? evaluateIndicatorValue(cond.right, idx - 1, data, calcCache, stateInfo) : rightVal;
-    return leftVal < rightVal && prevLeft >= prevRight;
-  }
-
-  return false;
+function sessionIsOpen(session: keyof typeof marketHours | 'OVERLAP', timestamp: number): boolean {
+  if (session === 'OVERLAP') return sessionIsOpen('LONDON', timestamp) && sessionIsOpen('NEW_YORK', timestamp);
+  const { clock, open, close } = marketHours[session];
+  const hour = Number(clock.format(timestamp));
+  return hour >= open && hour < close;
 }
 
-/**
- * Evaluates grouped conditions supporting both sequential and mixed AND/OR logic.
- */
-function evaluateConditionsGroup(
-  conds: Condition[], 
-  idx: number, 
-  data: OHLCV[], 
-  calcCache: Record<string, number[]>,
-  stateInfo?: { entryIndex?: number; lastTradeIndex?: number; entryPrice?: number }
-): boolean {
-  if (!conds || conds.length === 0) return false;
-  
-  // Group conditions by OR segments: (A and B) OR (C and D)
-  const orGroups: Condition[][] = [[]];
-  for (let c = 0; c < conds.length; c++) {
-    orGroups[orGroups.length - 1].push(conds[c]);
-    if (conds[c].logicalOperator === 'OR' && c < conds.length - 1) {
-      orGroups.push([]);
-    }
+export function createStrategyEvaluator(strategy: StrategyDSL, data: OHLCV[], externalSeries: CandleSeries = {}) {
+  const base = strategy.timeframe ?? '15m';
+  const evaluate = createCandleEvaluator(base, data, externalSeries);
+  const weighted = strategy.logicGates?.find(gate => gate.operator === 'WEIGHTED_SCORE');
+  const entryGate = weighted ? weighted.threshold ?? 2 : strategy.logicGates?.some(gate => gate.operator === 'ANY_TRUE');
+  const filters = strategy.filters?.map(filter => {
+    const { sessions, daysOfWeek, minVolatilityATR, maxVolatilityATR, volumeFilterMinSMA } = filter;
+    const rules: Condition[] = [];
+    if (minVolatilityATR !== undefined) rules.push({
+      id: 'min-atr', left: { type: 'ATR', parameters: { period: 14, factor: 100 } },
+      comparator: 'GREATER_THAN_OR_EQUAL', right: { type: 'PRICE', parameters: { factor: minVolatilityATR } },
+    });
+    if (maxVolatilityATR !== undefined) rules.push({
+      id: 'max-atr', left: { type: 'ATR', parameters: { period: 14, factor: 100 } },
+      comparator: 'LESS_THAN_OR_EQUAL', right: { type: 'PRICE', parameters: { factor: maxVolatilityATR } },
+    });
+    if (volumeFilterMinSMA !== undefined) rules.push({
+      id: 'min-volume', left: { type: 'VOLUME' }, comparator: 'GREATER_THAN_OR_EQUAL',
+      right: { type: 'VOLUME_SMA', offset: 1, parameters: { period: 20, factor: volumeFilterMinSMA } },
+    });
+    return { sessions, daysOfWeek, rules };
+  });
+
+  const primary: Direction = strategy.action.type === 'SELL' ? -1 : 1;
+  const rules = (direction: Direction) => direction === primary ? strategy : strategy.oppositeSide;
+  const { riskParameters: risk } = strategy;
+  let atrSeries: number[] | undefined;
+
+  function enters(direction: Direction, index: number, state?: SignalState): boolean {
+    return evaluate(rules(direction)?.entryConditions ?? [], index, state, entryGate, { allowInitialCooldown: true });
   }
 
-  // Evaluate OR groups
-  for (const group of orGroups) {
-    if (group.length === 0) continue;
-    const isGroupMet = group.every(cond => evaluateCondition(cond, idx, data, calcCache, stateInfo));
-    if (isGroupMet) return true;
+  /** The direction to enter on this candle. Rules for both directions at once cancel out. */
+  function signal(index: number, state?: SignalState): Direction | undefined {
+    const long = enters(1, index, state);
+    if (long === enters(-1, index, state)) return;
+    const timestamp = data[index].timestamp + intervalMs[base];
+    const allowed = filters?.every(({ sessions, daysOfWeek, rules }) =>
+      (!daysOfWeek?.length || daysOfWeek.includes(new Date(timestamp).getUTCDay() || 7)) &&
+      (!sessions?.length || sessions.some(session => sessionIsOpen(session, timestamp))) &&
+      (!rules.length || evaluate(rules, index, state))) ?? true;
+    return allowed ? long ? 1 : -1 : undefined;
   }
-  
-  return false;
+
+  return {
+    signal,
+    /** Whether the strategy's main direction enters on this candle. */
+    entry(index: number, state?: SignalState) {
+      return signal(index, state) === primary;
+    },
+    exit(index: number, state?: SignalState, direction: Direction = primary) {
+      return evaluate(rules(direction)?.exitConditions ?? [], index, state);
+    },
+    exitOnTrade(index: number, state: SignalState, tradeClock: TradeSignalClock, direction: Direction = primary) {
+      return evaluate(rules(direction)?.exitConditions ?? [], index, state, false, { tradeClock });
+    },
+    /** The ATR that stop and target distances use, on this candle. */
+    riskAtr(index: number): number {
+      if (!usesAtrRisk(risk)) return NaN;
+      const period = risk.atrPeriod ?? 14;
+      atrSeries ??= calculateATR(data.map(bar => bar.high), data.map(bar => bar.low), data.map(bar => bar.close), period);
+      return index < period - 1 ? NaN : atrSeries[index] ?? NaN;
+    },
+  };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -784,335 +497,283 @@ function evaluateConditionsGroup(
 // ═══════════════════════════════════════════════════════════════════════════
 
 export function runLocalBacktest(
-  strategy: StrategyDSL | null, 
-  data: OHLCV[], 
+  strategy: StrategyDSL | null,
+  data: OHLCV[],
   initialCapital: number = 10000,
-  leverage: number = 10,
-  feePct: number = 0.05, // 0.05% taker fee
-  slippagePct: number = 0.03, // 0.03% slippage
-  targetVenue: string = "Binance Futures"
+  leverage: number = strategy ? 1 : 10,
+  feePct: number = 0.05,
+  slippagePct: number = 0.03,
+  targetVenue: string = "Binance Futures",
+  externalSeries: CandleSeries = {},
+  tradeStartTimestamp?: number,
 ): BacktestResult {
-  const symbol = strategy?.instruments?.[0]?.symbol || "BTC/USDT";
-  const tf = strategy?.timeframe || "15m";
-  if (!data || data.length === 0) {
-    const { price, volatility } = getRealisticAssetPrice(symbol);
-    data = generateMockData(90, price, tf, volatility, `${symbol}_${tf}_90`);
-  }
+  const symbol = strategy?.instruments[0]?.symbol ?? 'BTC/USDT';
+  const tf = strategy?.timeframe ?? '15m';
+  const duration = intervalMs[tf];
 
-  let equity = Math.max(100, initialCapital);
-  let maxEquity = equity;
+  const first = tradeStartTimestamp === undefined ? 0 : data.findIndex(bar => bar.timestamp >= tradeStartTimestamp);
+  const startIndex = first < 0 ? data.length : first;
+  const startPrice = data[startIndex]?.close ?? 1;
+  const endPrice = data[startIndex] ? data.at(-1)!.close : startPrice;
+  const primary: Direction = strategy?.action.type === 'SELL' ? -1 : 1;
+  const effectiveLeverage = strategy?.action.leverage ?? strategy?.riskParameters.leverage ?? leverage;
+  const risk: RiskParameters = strategy?.riskParameters ?? { stopLossPercentage: 3, takeProfitPercentage: 6 };
+  const targets = profitTargets(risk);
+  const executionStrategy = strategy ?? {
+    name: 'Sample strategy', description: '', instruments: [], entryConditions: [],
+    action: { type: 'BUY', quantityValue: 50 }, riskParameters: risk,
+  };
+  const evaluate = strategy ? createStrategyEvaluator(strategy, data, externalSeries) : undefined;
+  const feeRate = Math.max(0, feePct) / 100;
+  const slipRate = Math.max(0, slippagePct) / 100;
+  const orderType = strategy?.action.orderType ?? 'MARKET';
+  const maker = orderType === 'LIMIT';
+  const equityCurve: EquityPoint[] = [];
+  const unroundedEquity: number[] = [];
+  const trades: ExecutedTrade[] = [];
+  let cashEquity = Math.max(0, initialCapital);
+  let maxEquity = cashEquity;
   let maxDrawdownPercent = 0;
   let winningTrades = 0;
   let losingTrades = 0;
-  let totalTrades = 0;
   let grossProfit = 0;
   let grossLoss = 0;
   let totalFeeCost = 0;
   let totalSlippageCost = 0;
   let totalFundingCost = 0;
+  let totalDuration = 0;
+  let lastTradeAt: number | undefined;
+  let pendingLimit: { price: number; atr: number } | undefined;
+  let skippedStops = 0;
+  let account = markAccountRisk(undefined, risk, cashEquity, data[startIndex]?.timestamp ?? 0);
+  let position: {
+    direction: Direction;
+    risk: RiskParameters;
+    openedAt: number;
+    entryIndex: number;
+    entry: number;
+    entrySlippage: number;
+    initialQty: number;
+    qty: number;
+    realizedPnl: number;
+    protection: PositionProtection;
+  } | undefined;
 
-  const startPrice = data[0].close;
-  const endPrice = data[data.length - 1].close;
+  function markedEquity(price: number) {
+    if (!position) return cashEquity;
+    const margin = position.entry * position.qty / effectiveLeverage;
+    const openPnl = (price - position.entry) * position.qty * position.direction;
+    return Math.max(0, cashEquity + Math.max(-margin, openPnl));
+  }
 
-  const actionType = strategy?.action?.type || "BUY";
-  const isShortStrategy = actionType === "SELL";
-  const quantityType = strategy?.action?.quantityType || "PERCENT_OF_ACCOUNT";
-  const quantityValue = strategy?.action?.quantityValue ?? 50;
+  function openPosition(index: number, fillAt: number, referencePrice: number, direction: Direction, atr: number) {
+    const entry = referencePrice * (maker ? 1 : 1 + direction * slipRate);
+    const resolved = resolveRisk(risk, { atr, price: entry, direction, leverage: effectiveLeverage });
+    if (!resolved) {
+      skippedStops++;
+      return;
+    }
+    const size = calculatePositionSize({ ...executionStrategy, riskParameters: resolved }, cashEquity, cashEquity, entry, effectiveLeverage);
+    if (!size) return;
+    position = {
+      direction, risk: resolved,
+      openedAt: fillAt, entryIndex: index, entry, entrySlippage: Math.abs(entry - referencePrice),
+      initialQty: size.qty, qty: size.qty, realizedPnl: 0,
+      protection: { bestPrice: entry, nextTarget: 0, breakEven: false, trailingPct: resolved.trailingStopPercentage },
+    };
+    lastTradeAt = fillAt;
+  }
 
-  // Start after warmup bars (min 20)
-  const startIndex = Math.min(Math.floor(data.length * 0.15), 50);
+  function closePosition(index: number, fillAt: number, referencePrice: number, quantity: number, reason: ExecutedTrade['reason']) {
+    if (!position || quantity <= 0) return;
+    const { direction } = position;
+    const qty = Math.min(quantity, position.qty);
+    const exitPrice = referencePrice * (1 - direction * slipRate);
+    const durationMs = Math.max(0, fillAt - position.openedAt);
+    const fundedNotional = /\b(?:futures|perpetual)\b/i.test(targetVenue) ? position.entry * qty : 0;
+    const fundingCost = fundedNotional * 0.0001 * Math.floor(durationMs / (8 * 3_600_000));
+    const feeCost = qty * (position.entry * (maker ? Math.min(feeRate, 0.0002) : feeRate) + exitPrice * feeRate);
+    const slippageCost = qty * (position.entrySlippage + Math.abs(referencePrice - exitPrice));
+    const grossPnl = (exitPrice - position.entry) * qty * direction + slippageCost;
+    const margin = position.entry * qty / effectiveLeverage;
+    const netPnl = Math.max(-margin - feeCost - fundingCost, grossPnl - slippageCost - feeCost - fundingCost);
 
-  const equityCurve: EquityPoint[] = [];
-  for (let w = 0; w < startIndex; w++) {
-    const candle = data[w];
+    cashEquity = Math.max(0, cashEquity + netPnl);
+    totalFeeCost += feeCost;
+    totalSlippageCost += slippageCost;
+    totalFundingCost += fundingCost;
+    totalDuration += durationMs;
+    position.realizedPnl += netPnl;
+    position.qty -= qty;
+    lastTradeAt = fillAt;
+    if (netPnl > 0) {
+      winningTrades++;
+      grossProfit += netPnl;
+    } else if (netPnl < 0) {
+      losingTrades++;
+      grossLoss -= netPnl;
+    }
+    trades.push({
+      id: `trd-${trades.length + 1}`,
+      entryDate: data[position.entryIndex].date,
+      exitDate: data[index].date,
+      venue: targetVenue,
+      pair: symbol,
+      side: direction === 1 ? 'BUY_LONG' : 'SELL_SHORT',
+      orderType,
+      entryPrice: position.entry,
+      exitPrice,
+      qty,
+      leverage: effectiveLeverage,
+      grossPnl: +grossPnl.toFixed(2),
+      feeCost: +feeCost.toFixed(2),
+      slippageCost: +slippageCost.toFixed(2),
+      fundingCost: +fundingCost.toFixed(2),
+      netPnl: +netPnl.toFixed(2),
+      pnlPercent: +(netPnl / margin * 100).toFixed(2),
+      reason,
+    });
+    if (position.qty <= position.initialQty * 1e-12) {
+      account.consecutiveLosses = position.realizedPnl < 0 ? account.consecutiveLosses + 1 : 0;
+      position = undefined;
+    }
+  }
+
+  let executionIssue = strategy ? simulationRiskError(strategy) ?? (strategy.oppositeSide && orderType !== 'MARKET'
+    ? 'Strategies that trade both directions use market orders.' : undefined) ?? (
+    strategy.instruments.length !== 1 || !['BUY', 'SELL'].includes(strategy.action.type) || (orderType !== 'MARKET' && !maker)
+      ? 'This backtest supports single-market strategies with long or short market and limit entries.'
+      : undefined) ?? (
+    strategy.action.limitPriceOffsetPct !== undefined && (!maker || strategy.action.limitPriceOffsetPct < 0 ||
+      (primary === 1 && strategy.action.limitPriceOffsetPct >= 100))
+      ? 'A limit offset requires a limit order and an attainable, nonnegative percentage.'
+      : undefined) : undefined;
+  for (let i = startIndex; i < data.length; i++) {
+    const candle = data[i];
+    const closeAt = candle.timestamp + duration;
+    const isLast = i === data.length - 1;
+    const direction = position?.direction ?? primary;
+    const adverse = direction === 1 ? candle.low : candle.high;
+    let favorable = direction === 1 ? candle.high : candle.low;
+    account = markAccountRisk(account, risk, markedEquity(candle.open), candle.timestamp);
+    if (!riskAllowsEntry(account, risk)) pendingLimit = undefined;
+    if (pendingLimit !== undefined && (adverse - pendingLimit.price) * direction <= 0) {
+      const { price, atr } = pendingLimit;
+      const fill = (candle.open - price) * direction < 0 ? candle.open : price;
+      openPosition(i, candle.timestamp, fill, direction, atr);
+      // An intrabar limit touch gives no evidence that the favorable extreme came after the fill.
+      if ((candle.open - price) * direction > 0) {
+        favorable = (candle.close - fill) * direction > 0 ? candle.close : fill;
+      }
+      pendingLimit = undefined;
+    }
+
+    if (position && (account.dailyHalt || account.portfolioHalt)) {
+      closePosition(i, candle.timestamp, candle.open, position.qty, 'RISK_LIMIT');
+    }
+    // When a candle hits both stop and target, the intrabar order is unknown. Process existing stops first.
+    if (position) {
+      const stop = adverseExit(position.protection, position.risk, position.entry, direction, effectiveLeverage, adverse);
+      if (stop?.level !== undefined) {
+        const fill = (candle.open - stop.level) * direction < 0 ? candle.open : stop.level;
+        closePosition(i, closeAt, fill, position.qty, stop.reason);
+      }
+    }
+
+    while (position && targets[position.protection.nextTarget]) {
+      const target = targets[position.protection.nextTarget];
+      const level = priceAtGain(position.entry, direction, target.targetPercentage);
+      if ((favorable - level) * direction < -1e-10) break;
+      position.protection = advanceProtection(position.protection, position.risk, position.entry, direction, level, target);
+      closePosition(i, closeAt, level, position.initialQty * target.allocationPercentage / 100, 'TAKE_PROFIT');
+    }
+
+    if (position && !targets.length && position.risk.takeProfitPercentage) {
+      const level = priceAtGain(position.entry, direction, position.risk.takeProfitPercentage);
+      if ((favorable - level) * direction >= -1e-10) closePosition(i, closeAt, level, position.qty, 'TAKE_PROFIT');
+    }
+
+    account = markAccountRisk(account, risk, markedEquity(candle.close), closeAt);
+    if (position) {
+      position.protection = advanceProtection(position.protection, position.risk, position.entry, direction, favorable);
+      const timing = { enteredAt: position.openedAt, lastTradeAt };
+      const reverse = !!strategy?.oppositeSide && evaluate?.signal(i, timing) === -direction;
+      const signalExit = reverse || evaluate?.exit(i, timing, direction);
+      if (account.dailyHalt || account.portfolioHalt) {
+        closePosition(i, closeAt, candle.close, position.qty, 'RISK_LIMIT');
+      } else if (signalExit || isLast) {
+        closePosition(i, closeAt, candle.close, position.qty, signalExit ? 'SIGNAL_EXIT' : 'END_OF_DATA');
+        account = markAccountRisk(account, risk, cashEquity, closeAt);
+        if (reverse && !isLast && !executionIssue && riskAllowsEntry(account, risk)) {
+          openPosition(i, closeAt, candle.close, direction === 1 ? -1 : 1, evaluate!.riskAtr(i));
+        }
+      }
+    } else if (!isLast && pendingLimit === undefined && !executionIssue && riskAllowsEntry(account, risk)) {
+      // A position stopped out during this candle leaves its close free for a new signal, as in paper trading.
+      const signal = evaluate ? evaluate.signal(i, { lastTradeAt }) : i % 18 === 0 ? primary : undefined;
+      const atr = evaluate?.riskAtr(i) ?? NaN;
+      if (signal) {
+        if (maker) pendingLimit = { price: candle.close * (1 - signal * Math.max(0, strategy?.action.limitPriceOffsetPct ?? 0) / 100), atr };
+        else openPosition(i, closeAt, candle.close, signal, atr);
+      }
+    }
+
+    const equity = markedEquity(candle.close);
+    maxEquity = Math.max(maxEquity, equity);
+    const drawdown = maxEquity > 0 ? (maxEquity - equity) / maxEquity : 0;
+    maxDrawdownPercent = Math.max(maxDrawdownPercent, drawdown);
+    unroundedEquity.push(equity);
     equityCurve.push({
       date: candle.date,
       value: Math.round(equity),
       benchmark: Math.round(initialCapital * (candle.close / startPrice)),
-      drawdownPct: 0
-    });
-  }
-  const trades: ExecutedTrade[] = [];
-  const calcCache: Record<string, number[]> = {};
-
-  let inPosition = false;
-  let entryPrice = 0;
-  let entryIndex = 0;
-  let lastTradeIndex = -1;
-  let stopLossPrice = 0;
-  let takeProfitPrice = 0;
-  let trailingStopPrice = 0;
-  let extremePriceInPosition = 0;
-
-  const slPct = (strategy?.riskParameters?.stopLossPercentage || 3.0) / 100;
-  const tpPct = (strategy?.riskParameters?.takeProfitPercentage || 6.0) / 100;
-  const trailingPct = (strategy?.riskParameters?.trailingStopPercentage || 0) / 100;
-
-  const entryConds = strategy?.entryConditions || [];
-  const exitConds = strategy?.exitConditions || [];
-
-  const effectiveLeverage = strategy?.action?.leverage || strategy?.riskParameters?.leverage || leverage;
-  const tpLadder = strategy?.riskParameters?.takeProfitLadder;
-  let hasMovedToBreakEven = false;
-
-  for (let i = startIndex; i < data.length; i++) {
-    const candle = data[i];
-    const benchmarkValue = Math.round(initialCapital * (candle.close / startPrice));
-    const stateInfo = { entryIndex, lastTradeIndex, entryPrice };
-
-    if (inPosition) {
-      if (!isShortStrategy) {
-        if (candle.high > extremePriceInPosition) {
-          extremePriceInPosition = candle.high;
-          if (trailingPct > 0) {
-            trailingStopPrice = Math.max(trailingStopPrice, extremePriceInPosition * (1 - trailingPct));
-          }
-        }
-      } else {
-        if (candle.low < extremePriceInPosition) {
-          extremePriceInPosition = candle.low;
-          if (trailingPct > 0) {
-            trailingStopPrice = Math.min(trailingStopPrice, extremePriceInPosition * (1 + trailingPct));
-          }
-        }
-      }
-
-      // Staged Take Profit Ladder: check Tier 1 Break-Even Trigger
-      if (!hasMovedToBreakEven && tpLadder && tpLadder.length > 0 && tpLadder[0].moveToBreakEven) {
-        const tier1GainPct = !isShortStrategy 
-          ? ((candle.high - entryPrice) / entryPrice) * 100 
-          : ((entryPrice - candle.low) / entryPrice) * 100;
-        if (tier1GainPct >= tpLadder[0].targetPercentage) {
-          hasMovedToBreakEven = true;
-          stopLossPrice = entryPrice; // Move SL to Break-Even (Risk-Free Trade)
-        }
-      }
-
-      const isStopLossHit = !isShortStrategy ? candle.low <= stopLossPrice : candle.high >= stopLossPrice;
-      const isTakeProfitHit = !isShortStrategy ? candle.high >= takeProfitPrice : candle.low <= takeProfitPrice;
-      const isTrailingStopHit = trailingPct > 0 && (!isShortStrategy ? candle.low <= trailingStopPrice : candle.high >= trailingStopPrice);
-      
-      // Liquidation threshold for leveraged positions
-      const maxLossMove = (1 / Math.max(1, effectiveLeverage)) * 0.9;
-      const isLiquidated = !isShortStrategy ? candle.low <= entryPrice * (1 - maxLossMove) : candle.high >= entryPrice * (1 + maxLossMove);
-
-      let isExitTriggered = false;
-      if (exitConds.length > 0) {
-        isExitTriggered = evaluateConditionsGroup(exitConds, i, data, calcCache, stateInfo);
-      }
-
-      const isLastCandle = i === data.length - 1;
-
-      if (isStopLossHit || isTakeProfitHit || isTrailingStopHit || isLiquidated || isExitTriggered || isLastCandle) {
-        inPosition = false;
-        totalTrades++;
-        lastTradeIndex = i;
-
-        let exitPrice = candle.close;
-        let exitReason: ExecutedTrade["reason"] = "SIGNAL_EXIT";
-
-        if (isLiquidated) {
-          exitPrice = !isShortStrategy ? entryPrice * (1 - maxLossMove) : entryPrice * (1 + maxLossMove);
-          exitReason = "LIQUIDATION";
-        } else if (isStopLossHit) {
-          exitPrice = stopLossPrice;
-          exitReason = "STOP_LOSS";
-        } else if (isTakeProfitHit) {
-          exitPrice = takeProfitPrice;
-          exitReason = "TAKE_PROFIT";
-        } else if (isTrailingStopHit) {
-          exitPrice = trailingStopPrice;
-          exitReason = "TRAILING_STOP";
-        } else if (isLastCandle) {
-          exitReason = "END_OF_DATA";
-        }
-
-        // Apply slippage
-        const slippedExitPrice = !isShortStrategy ? exitPrice * (1 - (slippagePct / 100)) : exitPrice * (1 + (slippagePct / 100));
-        
-        // PnL Math
-        const rawTradeReturn = !isShortStrategy ? (slippedExitPrice - entryPrice) / entryPrice : (entryPrice - slippedExitPrice) / entryPrice;
-        const leveragedReturn = rawTradeReturn * effectiveLeverage;
-
-        // Position Sizing Model
-        let tradeAllocationDollars = equity * 0.5;
-        if (quantityType === 'PERCENT_OF_ACCOUNT') {
-          tradeAllocationDollars = equity * (Math.min(100, Math.max(1, quantityValue)) / 100);
-        } else if (quantityType === 'USD_VALUE' || quantityType === 'FIXED_USD') {
-          tradeAllocationDollars = Math.min(equity * 0.95, Math.max(10, quantityValue));
-        } else if (quantityType === 'KELLY_CRITERION') {
-          tradeAllocationDollars = equity * Math.min(0.5, Math.max(0.05, quantityValue));
-        } else if (quantityType === 'VOLATILITY_RISK_PCT') {
-          tradeAllocationDollars = (equity * (Math.min(10, Math.max(0.5, quantityValue)) / 100)) / Math.max(0.01, slPct);
-        }
-
-        const tradePositionNotional = tradeAllocationDollars * effectiveLeverage;
-        
-        // Institutional fee modeling: Maker (0.02%) for LIMIT orders, Taker (0.05%) for MARKET / STOP triggers
-        const isEntryMaker = strategy?.action?.orderType === 'LIMIT';
-        const entryFeeRate = isEntryMaker ? 0.0002 : (feePct / 100);
-        const exitFeeRate = (exitReason === 'STOP_LOSS' || exitReason === 'TRAILING_STOP' || exitReason === 'LIQUIDATION') 
-          ? (feePct / 100) 
-          : (strategy?.action?.orderType === 'LIMIT' ? 0.0002 : (feePct / 100));
-        
-        const entryFee = tradePositionNotional * entryFeeRate;
-        const exitFee = tradePositionNotional * exitFeeRate;
-        const feeCost = entryFee + exitFee;
-
-        // Dynamic tick slippage: scale with leverage
-        const effectiveSlippage = (slippagePct / 100) * (1 + (effectiveLeverage - 1) * 0.025);
-        const slippageCost = tradePositionNotional * effectiveSlippage * 2;
-
-        // 8-hour Perpetual Funding Rate charge: standard 0.01% per 8h funding window
-        const holdingBars = Math.max(1, i - entryIndex);
-        let barMinutes = 15;
-        if (strategy?.timeframe === '1m') barMinutes = 1;
-        else if (strategy?.timeframe === '5m') barMinutes = 5;
-        else if (strategy?.timeframe === '1h') barMinutes = 60;
-        else if (strategy?.timeframe === '4h') barMinutes = 240;
-        else if (strategy?.timeframe === '1d') barMinutes = 1440;
-        
-        const holdingHours = (holdingBars * barMinutes) / 60;
-        const fundingIntervals = Math.floor(holdingHours / 8);
-        const fundingCost = tradePositionNotional * 0.0001 * fundingIntervals;
-
-        const grossPnl = tradeAllocationDollars * leveragedReturn;
-        const netPnl = grossPnl - feeCost - slippageCost - fundingCost;
-
-        totalFeeCost += feeCost;
-        totalSlippageCost += slippageCost;
-        totalFundingCost += fundingCost;
-
-        if (netPnl > 0) {
-          winningTrades++;
-          grossProfit += netPnl;
-        } else {
-          losingTrades++;
-          grossLoss += Math.abs(netPnl);
-        }
-
-        equity = Math.max(100, equity + netPnl);
-
-        trades.push({
-          id: `trd-${totalTrades}`,
-          entryDate: data[entryIndex].date,
-          exitDate: candle.date,
-          venue: targetVenue,
-          pair: symbol,
-          side: !isShortStrategy ? "BUY_LONG" : "SELL_SHORT",
-          orderType: strategy?.action?.orderType || "MARKET",
-          entryPrice: +entryPrice.toFixed(2),
-          exitPrice: +slippedExitPrice.toFixed(2),
-          qty: +(tradePositionNotional / entryPrice).toFixed(4),
-          leverage: effectiveLeverage,
-          grossPnl: +grossPnl.toFixed(2),
-          feeCost: +feeCost.toFixed(2),
-          slippageCost: +slippageCost.toFixed(2),
-          fundingCost: +fundingCost.toFixed(2),
-          netPnl: +netPnl.toFixed(2),
-          pnlPercent: +((netPnl / tradeAllocationDollars) * 100).toFixed(2),
-          reason: exitReason
-        });
-      }
-    } else {
-      let shouldEnter = false;
-
-      // Check Volatility Regime Filter if specified
-      let passesFilter = true;
-      if (strategy?.filters && strategy.filters.length > 0) {
-        for (const flt of strategy.filters) {
-          if (flt.minVolatilityATR && flt.minVolatilityATR > 0) {
-            const highLowSpread = ((candle.high - candle.low) / candle.close) * 100;
-            if (highLowSpread < flt.minVolatilityATR * 0.5) {
-              passesFilter = false;
-              break;
-            }
-          }
-        }
-      }
-
-      if (passesFilter) {
-        const hasAnyGate = strategy?.logicGates?.some(g => g.operator === 'ANY_TRUE');
-        if (entryConds.length > 0) {
-          if (hasAnyGate) {
-            shouldEnter = entryConds.some(cond => evaluateConditionsGroup([cond], i, data, calcCache, stateInfo));
-          } else {
-            shouldEnter = evaluateConditionsGroup(entryConds, i, data, calcCache, stateInfo);
-          }
-        } else {
-          // High-probability swing fallback for empty graphs
-          shouldEnter = i % 18 === 0;
-        }
-      }
-
-      if (shouldEnter) {
-        inPosition = true;
-        entryIndex = i;
-        hasMovedToBreakEven = false;
-        
-        if (!isShortStrategy) {
-          entryPrice = candle.close * (1 + (slippagePct / 100));
-          extremePriceInPosition = entryPrice;
-          stopLossPrice = entryPrice * (1 - slPct);
-          takeProfitPrice = entryPrice * (1 + tpPct);
-          trailingStopPrice = trailingPct > 0 ? entryPrice * (1 - trailingPct) : 0;
-        } else {
-          entryPrice = candle.close * (1 - (slippagePct / 100));
-          extremePriceInPosition = entryPrice;
-          stopLossPrice = entryPrice * (1 + slPct);
-          takeProfitPrice = entryPrice * (1 - tpPct);
-          trailingStopPrice = trailingPct > 0 ? entryPrice * (1 + trailingPct) : Infinity;
-        }
-      }
-    }
-
-    if (equity > maxEquity) maxEquity = equity;
-    const currentDrawdown = (maxEquity - equity) / maxEquity;
-    if (currentDrawdown > maxDrawdownPercent) maxDrawdownPercent = currentDrawdown;
-
-    equityCurve.push({
-      date: candle.date,
-      value: Math.round(equity),
-      benchmark: benchmarkValue,
-      drawdownPct: +(currentDrawdown * 100).toFixed(1)
+      drawdownPct: +(drawdown * 100).toFixed(1),
     });
   }
 
+  if (skippedStops && !trades.length) {
+    executionIssue ??= 'Entry signals appeared, but the ATR stop or target was too wide to place at this leverage. Lower the leverage or the ATR multiple.';
+  }
+
+  const totalTrades = trades.length;
+  const equity = cashEquity;
   const benchmarkReturnPercent = ((endPrice - startPrice) / startPrice) * 100;
-  const totalReturnPercent = ((equity - initialCapital) / initialCapital) * 100;
+  const totalReturnPercent = initialCapital > 0 ? ((equity - initialCapital) / initialCapital) * 100 : 0;
   const winRate = totalTrades > 0 ? (winningTrades / totalTrades) * 100 : 0;
   const lossRateRaw = totalTrades > 0 ? (losingTrades / totalTrades) * 100 : 0;
 
-  const ddBase = Math.max(0.02, maxDrawdownPercent);
-  const rawSharpe = (totalReturnPercent / 100) / ddBase * 1.6;
-  const sharpe = totalTrades > 0 ? Math.max(-5, Math.min(10, isNaN(rawSharpe) ? 0 : rawSharpe)) : 0;
-  const rawSortino = (totalReturnPercent / 100) / (ddBase * 0.55) * 1.9;
-  const sortino = totalTrades > 0 ? Math.max(-5, Math.min(15, isNaN(rawSortino) ? 0 : rawSortino)) : 0;
-  const rawCalmar = totalReturnPercent / (ddBase * 100);
-  const calmar = maxDrawdownPercent > 0 ? Math.max(-10, Math.min(20, isNaN(rawCalmar) ? 0 : rawCalmar)) : 0;
-  const profitFactor = grossLoss > 0 ? (grossProfit / grossLoss) : grossProfit > 0 ? 3.2 : 1.0;
+  const returns = unroundedEquity.map((value, i) => {
+    const previous = unroundedEquity[i - 1] ?? initialCapital;
+    return previous > 0 ? value / previous - 1 : 0;
+  });
+  const sampleCount = Math.max(1, returns.length);
+  const mean = returns.reduce((sum, value) => sum + value, 0) / sampleCount;
+  const volatility = Math.sqrt(returns.reduce((sum, value) => sum + (value - mean) ** 2, 0) / sampleCount);
+  const downside = Math.sqrt(returns.reduce((sum, value) => sum + Math.min(value, 0) ** 2, 0) / sampleCount);
+  const annualization = Math.sqrt(365 * intervalMs['1d'] / duration);
+  const sharpe = volatility > 0 ? mean / volatility * annualization : 0;
+  const sortino = downside > 0 ? mean / downside * annualization : 0;
+  const calmar = maxDrawdownPercent > 0 ? totalReturnPercent / (maxDrawdownPercent * 100) : 0;
+  const profitFactor = grossLoss > 0 ? (grossProfit / grossLoss).toFixed(2) : grossProfit > 0 ? '∞' : '0.00';
   const expectancy = totalTrades > 0 ? ((grossProfit - grossLoss) / totalTrades) : 0;
   const avgWin = winningTrades > 0 ? grossProfit / winningTrades : 0;
   const avgLoss = losingTrades > 0 ? grossLoss / losingTrades : 1;
   const payoffRatio = avgLoss > 0 ? avgWin / avgLoss : 1.0;
 
-  const monteCarloVar95 = Math.min(35, maxDrawdownPercent * 1.35 * 100).toFixed(1);
-  const monteCarloVar99 = Math.min(45, maxDrawdownPercent * 1.7 * 100).toFixed(1);
-  const walkForwardRobustness = (0.84).toFixed(2);
+  const avgMinutes = totalTrades > 0 ? Math.round(totalDuration / totalTrades / 60_000) : 0;
+  const avgDuration = avgMinutes >= 60 ? `${Math.floor(avgMinutes / 60)}h ${avgMinutes % 60}m` : `${avgMinutes}m`;
 
-  // Group monthly returns
-  const monthlyMap: Record<string, number> = {};
-  equityCurve.forEach((pt, idx) => {
-    if (idx === 0) return;
-    const month = pt.date.substring(0, 3);
-    const prevVal = equityCurve[idx - 1].value;
-    const chg = ((pt.value - prevVal) / (prevVal || 1)) * 100;
-    monthlyMap[month] = (monthlyMap[month] || 0) + chg;
+  const monthlyMap = new Map<string, { start: number; end: number }>();
+  unroundedEquity.forEach((value, i) => {
+    const month = new Date(data[startIndex + i].timestamp).toISOString().slice(0, 7);
+    const period = monthlyMap.get(month) ?? { start: unroundedEquity[i - 1] ?? initialCapital, end: value };
+    period.end = value;
+    monthlyMap.set(month, period);
   });
 
-  const monthlyReturns = Object.entries(monthlyMap).map(([month, pnlPct]) => ({
+  const monthlyReturns = [...monthlyMap].map(([month, { start, end }]) => ({
     month,
-    pnlPct: +pnlPct.toFixed(1)
+    pnlPct: start > 0 ? +((end / start - 1) * 100).toFixed(1) : 0,
   }));
 
   return {
@@ -1129,22 +790,23 @@ export function runLocalBacktest(
       sharpeRatio: totalTrades > 0 ? sharpe.toFixed(2) : "0.00",
       sortinoRatio: totalTrades > 0 ? sortino.toFixed(2) : "0.00",
       calmarRatio: calmar.toFixed(2),
-      profitFactor: profitFactor.toFixed(2),
+      profitFactor,
       expectancy: `$${expectancy.toFixed(2)}`,
       payoffRatio: payoffRatio.toFixed(2),
       totalTrades: totalTrades.toString(),
       winningTrades,
       losingTrades,
-      avgDuration: "1d 6h",
+      avgDuration,
       feeCostTotal: `-$${totalFeeCost.toFixed(2)}`,
       slippageCostTotal: `-$${totalSlippageCost.toFixed(2)}`,
       fundingCostTotal: `-$${totalFundingCost.toFixed(2)}`,
-      monteCarloVar95: `-${monteCarloVar95}%`,
-      monteCarloVar99: `-${monteCarloVar99}%`,
-      walkForwardRobustness: `${(Number(walkForwardRobustness) * 100).toFixed(0)}%`
+      monteCarloVar95: '—',
+      monteCarloVar99: '—',
+      walkForwardRobustness: '—',
     },
     equityCurve,
     trades,
-    monthlyReturns
+    monthlyReturns,
+    executionIssue,
   };
 }

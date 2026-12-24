@@ -1,26 +1,19 @@
-import { NextResponse } from 'next/server';
-import { testGroqApiKey } from '@/lib/parser/groq';
+import { z } from 'zod'
+import { testGroqApiKey } from '@/lib/parser/groq'
+import { readJson } from '@/lib/server/body'
+import { limited, limits } from '@/lib/server/rateLimit'
 
-export async function POST(req: Request) {
+const input = z.object({ apiKey: z.string().trim().min(1).max(300), model: z.string().max(100).default('openai/gpt-oss-120b') })
+
+/** Checks a key the caller supplies. The server's own key is never used here. */
+export async function POST(request: Request) {
+  const denied = await limited(request, limits.credentials)
+  if (denied) return denied
+  const parsed = input.safeParse(await readJson(request))
+  if (!parsed.success) return Response.json({ valid: false, error: 'Groq API key is required' }, { status: 400 })
   try {
-    const body = await req.json();
-    const { apiKey, model = 'openai/gpt-oss-120b' } = body;
-
-    const effectiveKey = apiKey?.trim() || process.env.GROQ_API_KEY?.trim();
-
-    if (!effectiveKey) {
-      return NextResponse.json(
-        { valid: false, error: 'Groq API key is required' },
-        { status: 400 }
-      );
-    }
-
-    const result = await testGroqApiKey(effectiveKey, model);
-    return NextResponse.json(result);
-  } catch (error: any) {
-    return NextResponse.json(
-      { valid: false, error: error?.message || 'Server error verifying Groq API key' },
-      { status: 500 }
-    );
+    return Response.json(await testGroqApiKey(parsed.data.apiKey, parsed.data.model))
+  } catch {
+    return Response.json({ valid: false, error: 'The Groq key could not be verified.' }, { status: 502 })
   }
 }

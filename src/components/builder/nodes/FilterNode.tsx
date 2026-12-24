@@ -6,18 +6,22 @@ import { X, Clock, Calendar, ShieldCheck, Activity, Globe } from "lucide-react"
 import { useBuilderStore } from "@/store/useBuilderStore"
 
 export function FilterNode({ id, data, selected }: { id: string; data: any; selected?: boolean }) {
-  const setNodes = useBuilderStore((state) => state.setNodes)
-  const setEdges = useBuilderStore((state) => state.setEdges)
+  const removeNodes = useBuilderStore((state) => state.removeNodes)
 
   const onDelete = (e: React.MouseEvent) => {
     e.stopPropagation()
-    setNodes((nds) => nds.filter((node) => node.id !== id))
-    setEdges((eds) => eds.filter((edge) => edge.source !== id && edge.target !== id))
+    removeNodes([id])
   }
 
-  const filter = data.dslFilter || { sessions: ['NEW_YORK', 'LONDON'], daysOfWeek: [1, 2, 3, 4, 5] }
-  const sessions: string[] = filter.sessions || ['ALL']
-  const minAtr = filter.minVolatilityATR
+  const filter = data.dslFilter || {}
+  const sessions: string[] = filter.sessions?.length ? filter.sessions : ['ALL HOURS']
+  const days: number[] = filter.daysOfWeek ?? []
+  const limits = [
+    filter.minVolatilityATR !== undefined && `ATR ≥ ${filter.minVolatilityATR}%`,
+    filter.maxVolatilityATR !== undefined && `ATR ≤ ${filter.maxVolatilityATR}%`,
+    filter.volumeFilterMinSMA !== undefined && `Vol ≥ ${filter.volumeFilterMinSMA}× avg`,
+    days.length > 0 && days.length < 7 && days.map(day => 'MTWTFSS'[day - 1]).join(''),
+  ].filter(Boolean)
 
   return (
     <div className={`group relative flex min-h-[120px] w-[290px] flex-col justify-between rounded-xl border ${
@@ -58,19 +62,17 @@ export function FilterNode({ id, data, selected }: { id: string; data: any; sele
       <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-xs flex flex-col gap-1.5">
         <div className="flex items-center justify-between text-[8.5px] font-mono">
           <span className="text-slate-500">00:00 UTC</span>
-          <span className="text-teal-700 font-bold">12:00 (NY/LON OVERLAP)</span>
+          <span className="text-teal-700 font-bold">12:00</span>
           <span className="text-slate-500">24:00 UTC</span>
         </div>
         {/* 24-hour visual progress bar with highlighted active windows */}
         <div className="relative h-2.5 w-full rounded-full bg-slate-100 border border-slate-200 overflow-hidden">
           {/* Asian session: 00:00 - 08:00 (33%) */}
-          <div className="absolute left-0 top-0 h-full w-[33%] bg-slate-200" title="Asia Session" />
+          <div className={`absolute left-0 top-0 h-full w-[33%] ${sessions.includes('TOKYO') || sessions.includes('SYDNEY') ? 'bg-teal-400/50' : 'bg-slate-200'}`} title="Asia Session" />
           {/* London session: 08:00 - 16:30 (35%) */}
-          <div className="absolute left-[33%] top-0 h-full w-[35%] bg-teal-400/50" title="London Session" />
+          <div className={`absolute left-[33%] top-0 h-full w-[35%] ${sessions.includes('LONDON') || sessions.includes('OVERLAP') ? 'bg-teal-400/50' : ''}`} title="London Session" />
           {/* New York session: 13:00 - 21:00 (33%) */}
-          <div className="absolute left-[54%] top-0 h-full w-[33%] bg-teal-500 shadow-xs" title="New York Session" />
-          {/* Current Live Time Indicator Pin */}
-          <div className="absolute left-[58%] top-0 h-full w-1 bg-slate-800 shadow-xs" />
+          <div className={`absolute left-[54%] top-0 h-full w-[33%] ${sessions.includes('NEW_YORK') || sessions.includes('OVERLAP') ? 'bg-teal-500 shadow-xs' : ''}`} title="New York Session" />
         </div>
       </div>
 
@@ -78,11 +80,11 @@ export function FilterNode({ id, data, selected }: { id: string; data: any; sele
       <div className="mt-2.5 flex items-center justify-between text-[9.5px] font-mono border-t border-teal-500/20 pt-1.5 text-slate-400">
         <div className="flex items-center gap-1.5 text-teal-300">
           <Clock className="h-3 w-3" />
-          <span>{sessions.slice(0, 2).join(' / ')}</span>
+          <span>{sessions.join(' / ').replaceAll('_', ' ')}</span>
         </div>
         <div className="flex items-center gap-1 text-emerald-400 font-bold">
           <Activity className="h-3 w-3" />
-          <span>{minAtr !== undefined ? `ATR > ${minAtr}%` : 'Vol Pass'}</span>
+          <span>{limits.join(' · ') || 'No limits'}</span>
         </div>
       </div>
 

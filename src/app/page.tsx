@@ -5,7 +5,6 @@ import { HowItWorks } from "@/components/home/HowItWorks"
 import { FeaturesGrid } from "@/components/home/FeaturesGrid"
 import { FeeTransparency } from "@/components/home/FeeTransparency"
 import { LeaderboardPreview } from "@/components/home/LeaderboardPreview"
-import { Testimonials } from "@/components/home/Testimonials"
 import { FinalCTA } from "@/components/home/FinalCTA"
 import { Footer } from "@/components/layout/Footer"
 
@@ -20,7 +19,6 @@ export default function Home() {
         <FeaturesGrid />
         <FeeTransparency />
         <LeaderboardPreview />
-        <Testimonials />
         <FinalCTA />
       </main>
       <Footer />

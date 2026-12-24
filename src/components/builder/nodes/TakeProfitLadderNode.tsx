@@ -6,13 +6,11 @@ import { X, Layers, TrendingUp, ShieldCheck, Target, Award } from "lucide-react"
 import { useBuilderStore } from "@/store/useBuilderStore"
 
 export function TakeProfitLadderNode({ id, data, selected }: { id: string; data: any; selected?: boolean }) {
-  const setNodes = useBuilderStore((state) => state.setNodes)
-  const setEdges = useBuilderStore((state) => state.setEdges)
+  const removeNodes = useBuilderStore((state) => state.removeNodes)
 
   const onDelete = (e: React.MouseEvent) => {
     e.stopPropagation()
-    setNodes((nds) => nds.filter((node) => node.id !== id))
-    setEdges((eds) => eds.filter((edge) => edge.source !== id && edge.target !== id))
+    removeNodes([id])
   }
 
   const ladder = data.dslLadder || [
@@ -20,6 +18,8 @@ export function TakeProfitLadderNode({ id, data, selected }: { id: string; data:
     { targetPercentage: 5.0, allocationPercentage: 30 },
     { targetPercentage: 8.0, allocationPercentage: 20, trailingStopPct: 1.5 }
   ]
+
+  const runner = ladder.find((tier: any) => tier.trailingStopPct)?.trailingStopPct
 
   return (
     <div className={`group relative flex min-h-[140px] w-[300px] flex-col justify-between rounded-xl border ${
@@ -70,9 +70,9 @@ export function TakeProfitLadderNode({ id, data, selected }: { id: string; data:
 
         {/* Stepped Visual Bar */}
         <div className="flex items-center gap-1 h-2 w-full mt-0.5 bg-slate-100 rounded-sm p-0.5">
-          <div className="h-full rounded-xs bg-emerald-600 w-[50%]" title="TP1: 50%" />
-          <div className="h-full rounded-xs bg-emerald-500 w-[30%]" title="TP2: 30%" />
-          <div className="h-full rounded-xs bg-emerald-400 w-[20%]" title="TP3: 20%" />
+          {ladder.map((tier: any, idx: number) => (
+            <div key={idx} className={`h-full rounded-xs ${['bg-emerald-600', 'bg-emerald-500', 'bg-emerald-400'][Math.min(idx, 2)]}`} style={{ width: `${tier.allocationPercentage}%` }} title={`TP${idx + 1}: ${tier.allocationPercentage}%`} />
+          ))}
         </div>
       </div>
 
@@ -80,9 +80,9 @@ export function TakeProfitLadderNode({ id, data, selected }: { id: string; data:
       <div className="mt-2.5 flex items-center justify-between text-[9.5px] font-mono border-t border-emerald-500/20 pt-1.5 text-slate-400">
         <span className="text-emerald-400 flex items-center gap-1">
           <TrendingUp className="h-3 w-3" />
-          <span>Auto Break-Even Trigger</span>
+          <span>{ladder.some((tier: any) => tier.moveToBreakEven) ? 'Moves stop to break-even' : 'Stop stays in place'}</span>
         </span>
-        <span className="text-slate-400 text-[9px]">Trailing 1.5%</span>
+        <span className="text-slate-400 text-[9px]">{runner ? `Trailing ${runner}%` : 'No trailing'}</span>
       </div>
 
       <Handle 

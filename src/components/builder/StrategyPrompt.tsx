@@ -58,7 +58,7 @@ export function StrategyPrompt() {
     
     try {
       await executeFullEndToEndBuild(text)
-      setPrompt("")
+      if (!useBuilderStore.getState().chatHistory.at(-1)?.metadata?.failed) setPrompt("")
     } catch (error: any) {
       console.error("Error executing strategy build:", error)
       toast.error(error?.message || "Failed to parse and build quant strategy")

@@ -7,10 +7,11 @@ import { Bell, Menu, Wallet, ChevronDown, CheckCircle2 } from "lucide-react"
 import { Logo } from "@/components/ui/Logo"
 import { Button } from "@/components/ui/button"
 import { ConnectButton } from "@rainbow-me/rainbowkit"
+import { useAuthStore } from "@/store/useAuthStore"
 import { useExchangeStore } from "@/store/useExchangeStore"
 import { ExchangeConnectModal } from "@/components/ui/ExchangeConnectModal"
 
-const navLinks = [
+const siteLinks = [
   { name: "Home", href: "/" },
   { name: "Builder", href: "/builder" },
   { name: "Arbitrage", href: "/arbitrage" },
@@ -22,13 +23,19 @@ const navLinks = [
 
 export function Navbar() {
   const pathname = usePathname()
+  const signedIn = useAuthStore(state => state.isAuthenticated)
+  const navLinks = [...siteLinks, { name: signedIn ? "Account" : "Log in", href: "/login" }]
   const [isMobileMenuOpen, setIsMobileMenuOpen] = React.useState(false)
   const [mounted, setMounted] = React.useState(false)
-  const { getActiveAccount, setIsConnectModalOpen } = useExchangeStore()
+  const { getActiveAccount, setIsConnectModalOpen, loadAccounts } = useExchangeStore()
 
   React.useEffect(() => {
     setMounted(true)
-  }, [])
+    void loadAccounts()
+    const refresh = () => void loadAccounts()
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [loadAccounts])
 
   const activeAccount = mounted ? getActiveAccount() : null
 
@@ -40,7 +47,7 @@ export function Navbar() {
           <Link href="/" className="flex items-center">
             <Logo />
           </Link>
-          <div className="hidden items-center gap-6 md:flex">
+          <div className="hidden items-center gap-6 xl:flex">
             {navLinks.map((link) => {
               const isActive = pathname === link.href
               return (
@@ -62,7 +69,7 @@ export function Navbar() {
         </div>
 
         {/* Right side - Dual Connect Hub */}
-        <div className="hidden items-center gap-3 md:flex">
+        <div className="ml-auto hidden items-center gap-3 md:flex">
           {/* Exchange Connection Button */}
           {activeAccount ? (
             <button
@@ -99,7 +106,7 @@ export function Navbar() {
         </div>
 
         {/* Mobile menu button */}
-        <div className="flex items-center md:hidden">
+        <div className="flex items-center xl:hidden">
           <button
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
             className="text-text-secondary hover:text-text-primary p-2"
@@ -110,7 +117,7 @@ export function Navbar() {
 
         {/* Mobile Drawer */}
         {isMobileMenuOpen && (
-          <div className="absolute left-0 top-[64px] flex h-[calc(100vh-64px)] w-full flex-col bg-bg-base p-4 md:hidden">
+          <div className="absolute left-0 top-[64px] flex h-[calc(100vh-64px)] w-full flex-col bg-bg-base p-4 xl:hidden">
             <div className="flex flex-col gap-4">
               {navLinks.map((link) => (
                 <Link

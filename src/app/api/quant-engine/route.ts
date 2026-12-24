@@ -1,44 +1,41 @@
-import { NextResponse } from 'next/server';
-import { generateMockData, runLocalBacktest } from '@/lib/backtester/engine';
+import { z } from 'zod'
+import { runLocalBacktest } from '@/lib/backtester/engine'
+import { latestCloseTime } from '@/lib/paper/market'
+import { getClosedSpotCandles, isSpotSymbol } from '@/lib/prices/binanceSpot'
+import { readJson } from '@/lib/server/body'
+import { limited, limits } from '@/lib/server/rateLimit'
+import { boundedStrategy } from '@/lib/server/strategyInput'
 
-export async function GET(req: Request) {
-  const { searchParams } = new URL(req.url);
-  const pair = searchParams.get('pair') || 'BTC/USDT';
-  const venue = searchParams.get('venue') || 'Binance Futures';
-  const lookback = parseInt(searchParams.get('lookback') || '90');
-  const leverage = parseInt(searchParams.get('leverage') || '10');
-  const capital = parseFloat(searchParams.get('capital') || '10000');
+const input = z.object({
+  pair: z.string().max(25).default('BTC/USDT').refine(isSpotSymbol),
+  strategy: boundedStrategy.nullish(),
+  capital: z.coerce.number().positive().max(1e9).optional(),
+  initialCapital: z.coerce.number().positive().max(1e9).optional(),
+  leverage: z.coerce.number().min(1).max(125).default(1),
+})
 
-  const data = generateMockData(lookback, pair.includes("BTC") ? 64000 : 3400);
-  const result = runLocalBacktest(null, data, capital, leverage, 0.05, 0.03, venue);
-
-  return NextResponse.json({
-    status: '200 OK',
-    engine: 'AlgoText Quantitative Telemetry API v2.5',
-    host: 'http://localhost:3000/api/quant-engine',
-    params: { pair, venue, lookback, leverage, capital },
-    metrics: result.metrics,
-    equityCurveSample: result.equityCurve.slice(-10),
-    recentTrades: result.trades.slice(-5),
-    timestamp: new Date().toISOString()
-  });
-}
-
-export async function POST(req: Request) {
+async function run(request: Request, read: () => unknown) {
+  const denied = await limited(request, limits.compute)
+  if (denied) return denied
+  const parsed = input.safeParse(await read())
+  if (!parsed.success) return Response.json({ error: 'Provide a valid Binance Spot pair, strategy, capital and leverage.' }, { status: 400 })
+  const { pair, strategy, leverage, capital, initialCapital } = parsed.data
+  const symbol = strategy?.instruments[0]?.symbol ?? pair
+  if (!isSpotSymbol(symbol)) return Response.json({ error: 'Backtests require a Binance Spot pair.' }, { status: 400 })
+  const timeframe = strategy?.timeframe ?? '15m'
   try {
-    const body = await req.json();
-    const { strategy, pair = 'BTC/USDT', venue = 'Binance Futures', lookback = 90, capital = 10000, leverage = 10 } = body;
-
-    const data = generateMockData(lookback, pair.includes("BTC") ? 64000 : 3400);
-    const result = runLocalBacktest(strategy, data, capital, leverage, 0.05, 0.03, venue);
-
-    return NextResponse.json({
-      status: '200 OK',
-      engine: 'AlgoText Quantitative Telemetry API v2.5',
-      result,
-      timestamp: new Date().toISOString()
-    });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Error processing quant strategy' }, { status: 400 });
+    const candles = await getClosedSpotCandles(symbol, timeframe, 1_000, latestCloseTime(timeframe, Date.now()))
+    if (candles.length < 2) throw new Error('No candles')
+    const result = runLocalBacktest(strategy ?? null, candles, capital ?? initialCapital ?? 10_000, leverage, 0.1, 0.03, 'Binance Spot history')
+    return Response.json({
+      source: 'binance_spot',
+      strategy: strategy ? strategy.name : 'Periodic sample entries. Supply a strategy to test your own rules.',
+      symbol, timeframe, candleCount: candles.length, result, timestamp: new Date().toISOString(),
+    }, { headers: { 'Cache-Control': 'no-store' } })
+  } catch {
+    return Response.json({ error: 'Binance Spot candles are unavailable for this backtest.' }, { status: 503 })
   }
 }
+
+export const GET = (request: Request) => run(request, () => Object.fromEntries(new URL(request.url).searchParams))
+export const POST = (request: Request) => run(request, () => readJson(request))

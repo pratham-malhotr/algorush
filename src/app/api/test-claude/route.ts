@@ -1,30 +1,19 @@
-import { NextResponse } from 'next/server';
-import { testClaudeApiKey } from '@/lib/parser/claude';
+import { z } from 'zod'
+import { testClaudeApiKey } from '@/lib/parser/claude'
+import { readJson } from '@/lib/server/body'
+import { limited, limits } from '@/lib/server/rateLimit'
 
-export async function POST(req: Request) {
+const input = z.object({ apiKey: z.string().trim().min(1).max(300), model: z.string().max(100).default('claude-3-7-sonnet') })
+
+/** Checks a key the caller supplies. The server's own key is never used here. */
+export async function POST(request: Request) {
+  const denied = await limited(request, limits.credentials)
+  if (denied) return denied
+  const parsed = input.safeParse(await readJson(request))
+  if (!parsed.success) return Response.json({ valid: false, error: 'Claude API key is required' }, { status: 400 })
   try {
-    const body = await req.json();
-    const { apiKey, model = 'claude-3-7-sonnet' } = body;
-
-    const effectiveKey = 
-      apiKey?.trim() || 
-      process.env.ANTHROPIC_API_KEY?.trim() || 
-      process.env.CLAUDE_API_KEY?.trim() ||
-      process.env.NEXT_PUBLIC_ANTHROPIC_API_KEY?.trim();
-
-    if (!effectiveKey) {
-      return NextResponse.json(
-        { valid: false, error: 'Anthropic Claude API key is required' },
-        { status: 400 }
-      );
-    }
-
-    const result = await testClaudeApiKey(effectiveKey, model);
-    return NextResponse.json(result);
-  } catch (error: any) {
-    return NextResponse.json(
-      { valid: false, error: error?.message || 'Server error verifying Claude API key' },
-      { status: 500 }
-    );
+    return Response.json(await testClaudeApiKey(parsed.data.apiKey, parsed.data.model))
+  } catch {
+    return Response.json({ valid: false, error: 'The Claude key could not be verified.' }, { status: 502 })
   }
 }

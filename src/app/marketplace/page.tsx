@@ -42,9 +42,9 @@ export default function MarketplacePage() {
         
         {/* Hero Section */}
         <div className="bg-bg-surface border border-bg-border rounded-2xl p-10 flex flex-col items-center text-center">
-          <h1 className="text-4xl font-bold mb-4">Discover verified alpha.</h1>
+          <h1 className="text-4xl font-bold mb-4">Explore example strategies.</h1>
           <p className="text-text-secondary text-lg max-w-2xl mb-8">
-            Browse and clone algorithmic trading strategies built by top quantitative traders. All performance metrics are verified on live market data.
+            Browse example strategies and clone them into the Builder. The creators and performance figures are made up to show how the marketplace will work.
           </p>
           <div className="relative w-full max-w-xl">
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-text-tertiary" />

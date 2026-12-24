@@ -7,22 +7,18 @@ import { useBuilderStore } from "@/store/useBuilderStore"
 import { toast } from "sonner"
 
 export function WebhookNode({ id, data, selected }: { id: string; data: any; selected?: boolean }) {
-  const setNodes = useBuilderStore((state) => state.setNodes)
-  const setEdges = useBuilderStore((state) => state.setEdges)
+  const removeNodes = useBuilderStore((state) => state.removeNodes)
 
   const onDelete = (e: React.MouseEvent) => {
     e.stopPropagation()
-    setNodes((nds) => nds.filter((node) => node.id !== id))
-    setEdges((eds) => eds.filter((edge) => edge.source !== id && edge.target !== id))
+    removeNodes([id])
   }
 
   const webhook = data.dslWebhook || { channel: 'DISCORD', triggerEvents: ['ORDER_FILLED', 'SL_HIT', 'TP_HIT'] }
 
   const handleTestPing = (e: React.MouseEvent) => {
     e.stopPropagation()
-    toast.success(`⚡ Test packet dispatched to ${webhook.channel || 'Webhook'} endpoint!`, {
-      description: "Payload delivered in 1.4ms via Async Webhook Worker."
-    })
+    toast.info(webhook.url ? 'No test message was sent. This alert is stored with the strategy.' : 'Add a webhook URL first.')
   }
 
   return (
@@ -64,7 +60,7 @@ export function WebhookNode({ id, data, selected }: { id: string; data: any; sel
       <div className="relative h-[34px] w-full rounded-lg bg-black/40 border border-indigo-500/20 px-2.5 flex items-center justify-between overflow-hidden">
         <div className="flex items-center gap-1.5 text-[9px] font-mono text-emerald-400">
           <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.8)] animate-pulse" />
-          <span>HTTP 200 OK</span>
+          <span>{webhook.url ? 'URL set' : 'No URL set'}</span>
         </div>
 
         {/* SVG Transmission Pulse */}
@@ -90,9 +86,9 @@ export function WebhookNode({ id, data, selected }: { id: string; data: any; sel
       <div className="mt-2.5 flex items-center justify-between text-[9.5px] font-mono border-t border-indigo-500/20 pt-1.5 text-slate-400">
         <div className="flex items-center gap-1 text-indigo-300">
           <Wifi className="h-3 w-3 text-emerald-400" />
-          <span>Low-Latency Socket</span>
+          <span>{(webhook.triggerEvents ?? []).length} events</span>
         </div>
-        <span className="text-slate-400 text-[9px]">TLS 1.3 Validated</span>
+        <span className="text-slate-400 text-[9px]">Sent on trade events</span>
       </div>
 
       <Handle 

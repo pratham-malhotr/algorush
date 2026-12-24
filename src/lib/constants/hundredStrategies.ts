@@ -1,15 +1,13 @@
-import { StrategyDSL } from "../types/strategy"
+import type { Condition, Indicator, RiskParameters, StrategyDSL, Timeframe } from "../types/strategy"
 
 export interface BenchmarkStrategyItem {
   id: string;
   name: string;
-  category: "Trend Following" | "Mean Reversion" | "Breakout & Squeeze" | "Order Flow & VWAP" | "Multi-Timeframe" | "Arbitrage & Grid";
+  category: "Trend Following" | "Mean Reversion" | "Breakout & Squeeze" | "Order Flow & VWAP" | "Multi-Timeframe" | "Risk-Managed";
   symbol: string;
   timeframe: "1m" | "5m" | "15m" | "1h" | "4h" | "1d";
   description: string;
   leverage: number;
-  stopLoss: number;
-  takeProfit: number;
   strategyDSL: StrategyDSL;
 }
 
@@ -30,7 +28,7 @@ function makeDsl(
 ): StrategyDSL {
   return {
     name,
-    description: `Institutional algorithmic strategy: ${name}`,
+    description: name,
     instruments: [{ symbol, assetClass: "CRYPTO" }],
     timeframe: timeframe as any,
     entryConditions: entryConds.map((c, i) => ({
@@ -64,6 +62,44 @@ function makeDsl(
   }
 }
 
+type Rule = [Indicator, Condition["comparator"], Indicator | number]
+
+interface Definition {
+  entry: Rule[]
+  exit: Rule[]
+  risk: RiskParameters
+  opposite?: { entry: Rule[]; exit: Rule[] }
+  short?: boolean
+  leverage?: number
+  allocation?: number
+  /** Sizes each trade so that the stop loses this share of the account. */
+  riskSizedPct?: number
+}
+
+const conditions = (rules: Rule[], prefix: string, logicalOperator: "AND" | "OR"): Condition[] =>
+  rules.map(([left, comparator, right], index) => ({ id: `${prefix}-${index + 1}`, left, comparator, right, logicalOperator }))
+
+function define(
+  id: string, name: string, category: BenchmarkStrategyItem["category"], symbol: string, timeframe: BenchmarkStrategyItem["timeframe"], description: string,
+  { entry, exit, risk, opposite, short, leverage = 1, allocation = 40, riskSizedPct }: Definition,
+): BenchmarkStrategyItem {
+  return {
+    id, name, category, symbol, timeframe, description, leverage,
+    strategyDSL: {
+      name, description, timeframe: timeframe satisfies Timeframe,
+      instruments: [{ symbol, assetClass: "CRYPTO" }],
+      entryConditions: conditions(entry, "entry", "AND"),
+      exitConditions: conditions(exit, "exit", "OR"),
+      ...(opposite ? { oppositeSide: { entryConditions: conditions(opposite.entry, "opposite-entry", "AND"), exitConditions: conditions(opposite.exit, "opposite-exit", "OR") } } : {}),
+      action: {
+        type: short ? "SELL" : "BUY", orderType: "MARKET", leverage,
+        ...(riskSizedPct ? { quantityType: "VOLATILITY_RISK_PCT", quantityValue: riskSizedPct } : { quantityType: "PERCENT_OF_ACCOUNT", quantityValue: allocation }),
+      },
+      riskParameters: risk,
+    },
+  }
+}
+
 // 1. Trend Following Strategies (20 items: 1 to 20)
 const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
   {
@@ -74,8 +110,6 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "1h",
     description: "Captures institutional macro uptrends when 50 EMA crosses above 200 EMA.",
     leverage: 5,
-    stopLoss: 3.0,
-    takeProfit: 8.0,
     strategyDSL: makeDsl(
       "Golden Cross 50/200 EMA", "BTC/USDT", "1h",
       [{ left: "EMA", leftParams: { period: 50 }, comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 200 }, label: "50 EMA > 200 EMA" }],
@@ -91,8 +125,6 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "1h",
     description: "Macro trend short fader when 50 EMA drops below 200 EMA with 3x leverage.",
     leverage: 3,
-    stopLoss: 3.5,
-    takeProfit: 9.0,
     strategyDSL: makeDsl(
       "Death Cross 50/200 EMA Short", "BTC/USDT", "1h",
       [{ left: "EMA", leftParams: { period: 50 }, comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 200 }, label: "50 EMA < 200 EMA" }],
@@ -108,8 +140,6 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "15m",
     description: "Fast trend alignment across 9, 21, and 55 exponential moving averages.",
     leverage: 7,
-    stopLoss: 2.2,
-    takeProfit: 5.5,
     strategyDSL: makeDsl(
       "Triple EMA Dynamic Ribbon", "ETH/USDT", "15m",
       [
@@ -128,8 +158,6 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "15m",
     description: "Momentum acceleration trigger when MACD line crosses above 9-period Signal.",
     leverage: 8,
-    stopLoss: 2.5,
-    takeProfit: 6.0,
     strategyDSL: makeDsl(
       "MACD Signal Line Crossover", "SOL/USDT", "15m",
       [{ left: "MACD", comp: "CROSSES_ABOVE", right: "MACD_SIGNAL", label: "MACD > Signal" }],
@@ -145,8 +173,6 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "1h",
     description: "Institutional ATR volatility-band trend follower tracking ATR multiplier 3.0.",
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 7.0,
     strategyDSL: makeDsl(
       "Supertrend 1H Bullish Momentum", "BTC/USDT", "1h",
       [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "SUPERTREND", label: "Price > Supertrend" }],
@@ -162,8 +188,6 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "15m",
     description: "Ultra-low-lag weighted moving average catching sharp intraday directional turns.",
     leverage: 10,
-    stopLoss: 2.0,
-    takeProfit: 5.0,
     strategyDSL: makeDsl(
       "Hull MA Directional Trend Surge", "ETH/USDT", "15m",
       [{ left: "HMA", leftParams: { period: 16 }, comp: "CROSSES_ABOVE", right: "HMA", rightParams: { period: 32 }, label: "16 HMA > 32 HMA" }],
@@ -179,8 +203,6 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "4h",
     description: "Longs major dips when price re-tests and bounces above the 200 SMA on 4h.",
     leverage: 4,
-    stopLoss: 3.5,
-    takeProfit: 10.0,
     strategyDSL: makeDsl(
       "SMA 200 Institutional Floor Bounce", "BNB/USDT", "4h",
       [
@@ -199,8 +221,6 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "5m",
     description: "High-frequency trend scalp entering on 20 EMA pullback touches.",
     leverage: 12,
-    stopLoss: 1.5,
-    takeProfit: 3.5,
     strategyDSL: makeDsl(
       "EMA 20 Dynamic Support Scalper", "SOL/USDT", "5m",
       [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", leftParams: {}, rightParams: { period: 20 }, label: "Price > 20 EMA" }],
@@ -208,69 +228,34 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
       12, 1.5, 3.5
     )
   },
-  {
-    id: "strat-009",
-    name: "Linear Regression Slope Continuation",
-    category: "Trend Following",
-    symbol: "LINK/USDT",
-    timeframe: "1h",
-    description: "Measures mathematical price slope to trade with established trend persistence.",
+  define("strat-009", "Linear Regression Slope Continuation", "Trend Following", "LINK/USDT", "1h", "Buys when the 50-candle regression slope turns up above the 89 EMA.", {
+    entry: [[{ type: 'SLOPE', parameters: { period: 50 } }, 'CROSSES_ABOVE', 0], [{ type: 'PRICE' }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 89 } }]],
+    exit: [[{ type: 'SLOPE', parameters: { period: 50 } }, 'LESS_THAN', 0]],
+    risk: { stopLossPercentage: 3, takeProfitPercentage: 7.5 },
     leverage: 5,
-    stopLoss: 3.0,
-    takeProfit: 7.5,
-    strategyDSL: makeDsl(
-      "Linear Regression Slope Continuation", "LINK/USDT", "1h",
-      [{ left: "EMA", leftParams: { period: 34 }, comp: "GREATER_THAN", right: "EMA", rightParams: { period: 89 }, label: "34 EMA > 89 EMA" }],
-      [{ left: "EMA", leftParams: { period: 34 }, comp: "LESS_THAN", right: "EMA", rightParams: { period: 89 }, label: "34 EMA < 89 EMA" }],
-      5, 3.0, 7.5
-    )
-  },
-  {
-    id: "strat-010",
-    name: "Parabolic SAR Acceleration Long",
-    category: "Trend Following",
-    symbol: "AVAX/USDT",
-    timeframe: "1h",
-    description: "Enters as dots flip underneath candle bars during acceleration.",
+  }),
+  define("strat-010", "Parabolic SAR Long", "Trend Following", "AVAX/USDT", "1h", "Buys when price moves above the Parabolic SAR and leaves when it falls back below.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'PSAR' }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'PSAR' }]],
+    risk: { stopLossPercentage: 3.2, takeProfitPercentage: 7.2 },
     leverage: 5,
-    stopLoss: 3.2,
-    takeProfit: 7.2,
-    strategyDSL: makeDsl(
-      "Parabolic SAR Acceleration Long", "AVAX/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 50 }, label: "Price > 50 EMA" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 50 }, label: "Price < 50 EMA" }],
-      5, 3.2, 7.2
-    )
-  },
-  {
-    id: "strat-011",
-    name: "Guppy Multiple Moving Average (GMMA)",
-    category: "Trend Following",
-    symbol: "BTC/USDT",
-    timeframe: "4h",
-    description: "Short-term trader group expands cleanly above long-term investor group.",
+  }),
+  define("strat-011", "Guppy Multiple Moving Average (GMMA)", "Trend Following", "BTC/USDT", "4h", "Buys when all six short-term EMAs are stacked above all six long-term EMAs.", {
+    entry: [[{ type: 'EMA', parameters: { period: 3 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 5 } }], [{ type: 'EMA', parameters: { period: 5 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 8 } }], [{ type: 'EMA', parameters: { period: 8 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 10 } }], [{ type: 'EMA', parameters: { period: 10 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 12 } }], [{ type: 'EMA', parameters: { period: 12 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 15 } }], [{ type: 'EMA', parameters: { period: 15 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 30 } }], [{ type: 'EMA', parameters: { period: 30 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 35 } }], [{ type: 'EMA', parameters: { period: 35 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 40 } }], [{ type: 'EMA', parameters: { period: 40 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 45 } }], [{ type: 'EMA', parameters: { period: 45 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 50 } }], [{ type: 'EMA', parameters: { period: 50 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 60 } }]],
+    exit: [[{ type: 'EMA', parameters: { period: 15 } }, 'LESS_THAN', { type: 'EMA', parameters: { period: 30 } }]],
+    risk: { stopLossPercentage: 4, takeProfitPercentage: 10 },
     leverage: 4,
-    stopLoss: 4.0,
-    takeProfit: 10.0,
-    strategyDSL: makeDsl(
-      "Guppy Multiple Moving Average (GMMA)", "BTC/USDT", "4h",
-      [{ left: "EMA", leftParams: { period: 15 }, comp: "GREATER_THAN", right: "EMA", rightParams: { period: 60 }, label: "Short GMMA > Long GMMA" }],
-      [{ left: "EMA", leftParams: { period: 15 }, comp: "LESS_THAN", right: "EMA", rightParams: { period: 60 }, label: "Short GMMA < Long GMMA" }],
-      4, 4.0, 10.0
-    )
-  },
+  }),
   {
     id: "strat-012",
-    name: "Kaufman Adaptive Moving Average (KAMA)",
+    name: "SMA 50 Trend Cross",
     category: "Trend Following",
     symbol: "ETH/USDT",
     timeframe: "1h",
-    description: "Adjusts speed based on efficiency ratio, minimizing false whipsaws in consolidation.",
+    description: "Follows price as it crosses its 50-candle simple average.",
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 6.5,
     strategyDSL: makeDsl(
-      "Kaufman Adaptive Moving Average (KAMA)", "ETH/USDT", "1h",
+      "SMA 50 Trend Cross", "ETH/USDT", "1h",
       [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "SMA", rightParams: { period: 50 }, label: "Price > Adaptive Trend" }],
       [{ left: "PRICE", comp: "CROSSES_BELOW", right: "SMA", rightParams: { period: 50 }, label: "Price < Adaptive Trend" }],
       6, 2.8, 6.5
@@ -278,55 +263,31 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
   },
   {
     id: "strat-013",
-    name: "Arnaud Legoux MA (ALMA) Gaussian Trend",
+    name: "WMA 20/50 Weighted Trend Cross",
     category: "Trend Following",
     symbol: "NEAR/USDT",
     timeframe: "15m",
-    description: "Applies Gaussian filter curve to moving average with 0.85 offset.",
+    description: "Follows the 20-candle weighted average as it crosses the 50-candle one.",
     leverage: 7,
-    stopLoss: 2.5,
-    takeProfit: 6.0,
     strategyDSL: makeDsl(
-      "Arnaud Legoux MA Gaussian Trend", "NEAR/USDT", "15m",
+      "WMA 20/50 Weighted Trend Cross", "NEAR/USDT", "15m",
       [{ left: "WMA", leftParams: { period: 20 }, comp: "CROSSES_ABOVE", right: "WMA", rightParams: { period: 50 }, label: "ALMA Fast > Slow" }],
       [{ left: "WMA", leftParams: { period: 20 }, comp: "CROSSES_BELOW", right: "WMA", rightParams: { period: 50 }, label: "ALMA Fast < Slow" }],
       7, 2.5, 6.0
     )
   },
-  {
-    id: "strat-014",
-    name: "DEMA High Frequency Cross (10/30)",
-    category: "Trend Following",
-    symbol: "SOL/USDT",
-    timeframe: "5m",
-    description: "Double exponential smoothing cancels out lag for aggressive taker entries.",
+  define("strat-014", "DEMA Cross (10/30)", "Trend Following", "SOL/USDT", "5m", "Follows the 10-candle double EMA as it crosses the 30-candle one.", {
+    entry: [[{ type: 'DEMA', parameters: { period: 10 } }, 'CROSSES_ABOVE', { type: 'DEMA', parameters: { period: 30 } }]],
+    exit: [[{ type: 'DEMA', parameters: { period: 10 } }, 'CROSSES_BELOW', { type: 'DEMA', parameters: { period: 30 } }]],
+    risk: { stopLossPercentage: 1.8, takeProfitPercentage: 4.5 },
     leverage: 10,
-    stopLoss: 1.8,
-    takeProfit: 4.5,
-    strategyDSL: makeDsl(
-      "DEMA High Frequency Cross", "SOL/USDT", "5m",
-      [{ left: "EMA", leftParams: { period: 10 }, comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 30 }, label: "10 DEMA > 30 DEMA" }],
-      [{ left: "EMA", leftParams: { period: 10 }, comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 30 }, label: "10 DEMA < 30 DEMA" }],
-      10, 1.8, 4.5
-    )
-  },
-  {
-    id: "strat-015",
-    name: "Rainbow Moving Average Ribbon Scalper",
-    category: "Trend Following",
-    symbol: "ARB/USDT",
-    timeframe: "15m",
-    description: "Multi-layered EMA spectrum showing wide expansion across 7 moving averages.",
+  }),
+  define("strat-015", "EMA Ribbon Trend (20 to 100)", "Trend Following", "ARB/USDT", "15m", "Buys when six EMAs from 20 to 100 candles are stacked in order.", {
+    entry: [[{ type: 'EMA', parameters: { period: 20 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 30 } }], [{ type: 'EMA', parameters: { period: 30 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 40 } }], [{ type: 'EMA', parameters: { period: 40 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 50 } }], [{ type: 'EMA', parameters: { period: 50 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 70 } }], [{ type: 'EMA', parameters: { period: 70 } }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 100 } }]],
+    exit: [[{ type: 'EMA', parameters: { period: 20 } }, 'LESS_THAN', { type: 'EMA', parameters: { period: 50 } }]],
+    risk: { stopLossPercentage: 2.8, takeProfitPercentage: 7 },
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 7.0,
-    strategyDSL: makeDsl(
-      "Rainbow Moving Average Ribbon Scalper", "ARB/USDT", "15m",
-      [{ left: "EMA", leftParams: { period: 20 }, comp: "GREATER_THAN", right: "EMA", rightParams: { period: 100 }, label: "Ribbon Expansion" }],
-      [{ left: "EMA", leftParams: { period: 20 }, comp: "LESS_THAN", right: "EMA", rightParams: { period: 100 }, label: "Ribbon Contraction" }],
-      6, 2.8, 7.0
-    )
-  },
+  }),
   {
     id: "strat-016",
     name: "ADX Strong Trend Momentum Filter",
@@ -335,8 +296,6 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "1h",
     description: "Trades EMA crossover only when ADX > 25, guaranteeing strong market regime.",
     leverage: 5,
-    stopLoss: 3.0,
-    takeProfit: 8.0,
     strategyDSL: makeDsl(
       "ADX Strong Trend Momentum Filter", "OP/USDT", "1h",
       [
@@ -347,69 +306,34 @@ const TREND_STRATEGIES: BenchmarkStrategyItem[] = [
       5, 3.0, 8.0
     )
   },
-  {
-    id: "strat-017",
-    name: "Zero-Lag EMA (ZLEMA) Reversal Long",
-    category: "Trend Following",
-    symbol: "BTC/USDT",
-    timeframe: "15m",
-    description: "Removes lag using difference between current close and de-lagged price data.",
+  define("strat-017", "Triple EMA (TEMA) Reversal Long", "Trend Following", "BTC/USDT", "15m", "Buys when price crosses above its fast-reacting 26-candle triple EMA.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'TEMA', parameters: { period: 26 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'TEMA', parameters: { period: 26 } }]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 5.2 },
     leverage: 8,
-    stopLoss: 2.0,
-    takeProfit: 5.2,
-    strategyDSL: makeDsl(
-      "Zero-Lag EMA Reversal Long", "BTC/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 26 }, label: "Price > ZLEMA 26" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 26 }, label: "Price < ZLEMA 26" }],
-      8, 2.0, 5.2
-    )
-  },
-  {
-    id: "strat-018",
-    name: "Trend Intensity Index (TII) Breakout",
-    category: "Trend Following",
-    symbol: "ETH/USDT",
-    timeframe: "1h",
-    description: "Computes percentage of closes above 60-period moving average for directional strength.",
+  }),
+  define("strat-018", "Choppiness-Filtered Trend Breakout", "Trend Following", "ETH/USDT", "1h", "Buys a cross above the 60 SMA only when the Choppiness Index shows a trending market.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'SMA', parameters: { period: 60 } }], [{ type: 'CHOPPINESS', parameters: { period: 14 } }, 'LESS_THAN', 50]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'SMA', parameters: { period: 60 } }]],
+    risk: { stopLossPercentage: 2.8, takeProfitPercentage: 6.8 },
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 6.8,
-    strategyDSL: makeDsl(
-      "Trend Intensity Index Breakout", "ETH/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "SMA", rightParams: { period: 60 }, label: "TII > 60 Threshold" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "SMA", rightParams: { period: 60 }, label: "TII < 60 Threshold" }],
-      6, 2.8, 6.8
-    )
-  },
-  {
-    id: "strat-019",
-    name: "Vortex Indicator Directional Long",
-    category: "Trend Following",
-    symbol: "SOL/USDT",
-    timeframe: "1h",
-    description: "Tracks positive vortex trend line exceeding negative vortex.",
+  }),
+  define("strat-019", "Directional Movement (+DI / -DI) Long", "Trend Following", "SOL/USDT", "1h", "Buys when +DI crosses above -DI while ADX confirms a trend.", {
+    entry: [[{ type: 'PLUS_DI', parameters: { period: 14 } }, 'CROSSES_ABOVE', { type: 'MINUS_DI', parameters: { period: 14 } }], [{ type: 'ADX', parameters: { period: 14 } }, 'GREATER_THAN', 20]],
+    exit: [[{ type: 'PLUS_DI', parameters: { period: 14 } }, 'CROSSES_BELOW', { type: 'MINUS_DI', parameters: { period: 14 } }]],
+    risk: { stopLossPercentage: 2.6, takeProfitPercentage: 6.4 },
     leverage: 7,
-    stopLoss: 2.6,
-    takeProfit: 6.4,
-    strategyDSL: makeDsl(
-      "Vortex Indicator Directional Long", "SOL/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 45 }, label: "VI+ > VI-" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 45 }, label: "VI+ < VI-" }],
-      7, 2.6, 6.4
-    )
-  },
+  }),
   {
     id: "strat-020",
-    name: "Double Smoothed Stoch-EMA Trend",
+    name: "Stochastic Cross in an EMA Trend",
     category: "Trend Following",
     symbol: "LINK/USDT",
     timeframe: "15m",
-    description: "Applies 2-stage EMA smoothing on Stochastic oscillator for trend continuation.",
+    description: "Buys a stochastic cross while the 20 EMA is above the 50 EMA.",
     leverage: 8,
-    stopLoss: 2.2,
-    takeProfit: 5.6,
     strategyDSL: makeDsl(
-      "Double Smoothed Stoch-EMA Trend", "LINK/USDT", "15m",
+      "Stochastic Cross in an EMA Trend", "LINK/USDT", "15m",
       [
         { left: "EMA", leftParams: { period: 20 }, comp: "GREATER_THAN", right: "EMA", rightParams: { period: 50 }, label: "20 EMA > 50 EMA" },
         { left: "STOCHASTIC_K", comp: "CROSSES_ABOVE", right: "STOCHASTIC_D", label: "Stoch Cross" }
@@ -430,8 +354,6 @@ const MEAN_REVERSION_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "15m",
     description: "Longs extreme 2-standard-deviation selloffs returning to the 20 SMA mean.",
     leverage: 6,
-    stopLoss: 2.5,
-    takeProfit: 5.0,
     strategyDSL: makeDsl(
       "Bollinger Lower 2-Sigma Bounce", "BTC/USDT", "15m",
       [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_LOWER", label: "Price crosses above Lower BB" }],
@@ -447,8 +369,6 @@ const MEAN_REVERSION_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "15m",
     description: "Fades overextended upper band exhaustion moves back to equilibrium.",
     leverage: 5,
-    stopLoss: 2.8,
-    takeProfit: 5.5,
     strategyDSL: makeDsl(
       "Bollinger Upper Short Fader", "ETH/USDT", "15m",
       [{ left: "PRICE", comp: "CROSSES_BELOW", right: "BOLLINGER_UPPER", label: "Price drops below Upper BB" }],
@@ -456,40 +376,18 @@ const MEAN_REVERSION_STRATEGIES: BenchmarkStrategyItem[] = [
       5, 2.8, 5.5, true
     )
   },
-  {
-    id: "strat-023",
-    name: "RSI Deep Oversold Reversal (< 25)",
-    category: "Mean Reversion",
-    symbol: "SOL/USDT",
-    timeframe: "15m",
-    description: "Capitalizes on severe oversold conditions on 14 RSI snapping back above 30.",
+  define("strat-023", "RSI Deep Oversold Reversal (25)", "Mean Reversion", "SOL/USDT", "15m", "Buys when RSI climbs back above 25.", {
+    entry: [[{ type: 'RSI', parameters: { period: 14 } }, 'CROSSES_ABOVE', 25]],
+    exit: [[{ type: 'RSI', parameters: { period: 14 } }, 'GREATER_THAN', 65]],
+    risk: { stopLossPercentage: 2.5, takeProfitPercentage: 6 },
     leverage: 7,
-    stopLoss: 2.5,
-    takeProfit: 6.0,
-    strategyDSL: makeDsl(
-      "RSI Deep Oversold Reversal", "SOL/USDT", "15m",
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: 30, label: "RSI crosses above 30" }],
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 65, label: "RSI > 65 Take Profit" }],
-      7, 2.5, 6.0
-    )
-  },
-  {
-    id: "strat-024",
-    name: "RSI Overbought Fader (> 75)",
-    category: "Mean Reversion",
-    symbol: "DOGE/USDT",
-    timeframe: "15m",
-    description: "Shorts meme-coin FOMO blow-offs when RSI hits extreme overbought territory.",
+  }),
+  define("strat-024", "RSI Overbought Fader (75)", "Mean Reversion", "DOGE/USDT", "15m", "Shorts when RSI falls back below 75.", {
+    entry: [[{ type: 'RSI', parameters: { period: 14 } }, 'CROSSES_BELOW', 75]],
+    exit: [[{ type: 'RSI', parameters: { period: 14 } }, 'LESS_THAN', 35]],
+    risk: { stopLossPercentage: 3.5, takeProfitPercentage: 7 },
     leverage: 5,
-    stopLoss: 3.5,
-    takeProfit: 7.0,
-    strategyDSL: makeDsl(
-      "RSI Overbought Fader", "DOGE/USDT", "15m",
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_BELOW", right: 70, label: "RSI crosses below 70" }],
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "LESS_THAN", right: 35, label: "RSI < 35 Exit" }],
-      5, 3.5, 7.0, true
-    )
-  },
+  }),
   {
     id: "strat-025",
     name: "Stochastic %K / %D Oversold Cross",
@@ -498,8 +396,6 @@ const MEAN_REVERSION_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "15m",
     description: "Fast oscillator crossover in deep oversold territory (< 20) with target 80.",
     leverage: 8,
-    stopLoss: 2.2,
-    takeProfit: 5.5,
     strategyDSL: makeDsl(
       "Stochastic Oversold Cross", "AVAX/USDT", "15m",
       [
@@ -510,239 +406,121 @@ const MEAN_REVERSION_STRATEGIES: BenchmarkStrategyItem[] = [
       8, 2.2, 5.5
     )
   },
-  {
-    id: "strat-026",
-    name: "CCI Extreme Oversold Dip Buyer (-150)",
-    category: "Mean Reversion",
-    symbol: "NEAR/USDT",
-    timeframe: "1h",
-    description: "Commodity Channel Index measuring statistical deviation past -150 returning to 0.",
+  define("strat-026", "CCI Extreme Oversold Dip Buyer (-150)", "Mean Reversion", "NEAR/USDT", "1h", "Buys when CCI climbs back above -150.", {
+    entry: [[{ type: 'CCI', parameters: { period: 20 } }, 'CROSSES_ABOVE', -150]],
+    exit: [[{ type: 'CCI', parameters: { period: 20 } }, 'GREATER_THAN', 100]],
+    risk: { stopLossPercentage: 3, takeProfitPercentage: 7 },
     leverage: 6,
-    stopLoss: 3.0,
-    takeProfit: 7.0,
-    strategyDSL: makeDsl(
-      "CCI Extreme Oversold Dip Buyer", "NEAR/USDT", "1h",
-      [{ left: "CCI", leftParams: { period: 20 }, comp: "CROSSES_ABOVE", right: -100, label: "CCI crosses above -100" }],
-      [{ left: "CCI", leftParams: { period: 20 }, comp: "GREATER_THAN", right: 100, label: "CCI > 100" }],
-      6, 3.0, 7.0
-    )
-  },
-  {
-    id: "strat-027",
-    name: "Williams %R Dynamic Oversold (< -85)",
-    category: "Mean Reversion",
-    symbol: "LINK/USDT",
-    timeframe: "15m",
-    description: "Trading floor momentum exhaustion indicator recovering from -85 oversold level.",
+  }),
+  define("strat-027", "Williams %R Oversold (-85)", "Mean Reversion", "LINK/USDT", "15m", "Buys when Williams %R climbs back above -85.", {
+    entry: [[{ type: 'WILLIAMS_R', parameters: { period: 14 } }, 'CROSSES_ABOVE', -85]],
+    exit: [[{ type: 'WILLIAMS_R', parameters: { period: 14 } }, 'GREATER_THAN', -20]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 5 },
     leverage: 8,
-    stopLoss: 2.0,
-    takeProfit: 5.0,
-    strategyDSL: makeDsl(
-      "Williams %R Dynamic Oversold", "LINK/USDT", "15m",
-      [{ left: "WILLIAMS_R", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: -80, label: "Williams crosses above -80" }],
-      [{ left: "WILLIAMS_R", leftParams: { period: 14 }, comp: "GREATER_THAN", right: -20, label: "Williams > -20" }],
-      8, 2.0, 5.0
-    )
-  },
-  {
-    id: "strat-028",
-    name: "Connors RSI 2-Period Scalper",
-    category: "Mean Reversion",
-    symbol: "ETH/USDT",
-    timeframe: "5m",
-    description: "Ultra-fast short lookback RSI mean-reverting within 2-4 bars.",
+  }),
+  define("strat-028", "RSI(2) Pullback Above the 200 SMA", "Mean Reversion", "ETH/USDT", "5m", "Buys a two-period RSI below 10 while price is above its 200 SMA.", {
+    entry: [[{ type: 'RSI', parameters: { period: 2 } }, 'LESS_THAN', 10], [{ type: 'PRICE' }, 'GREATER_THAN', { type: 'SMA', parameters: { period: 200 } }]],
+    exit: [[{ type: 'RSI', parameters: { period: 2 } }, 'GREATER_THAN', 75]],
+    risk: { stopLossPercentage: 1.5, takeProfitPercentage: 3.8 },
     leverage: 10,
-    stopLoss: 1.5,
-    takeProfit: 3.8,
-    strategyDSL: makeDsl(
-      "Connors RSI 2-Period Scalper", "ETH/USDT", "5m",
-      [{ left: "RSI", leftParams: { period: 2 }, comp: "LESS_THAN", right: 10, label: "2-RSI < 10" }],
-      [{ left: "RSI", leftParams: { period: 2 }, comp: "GREATER_THAN", right: 75, label: "2-RSI > 75" }],
-      10, 1.5, 3.8
-    )
-  },
-  {
-    id: "strat-029",
-    name: "Money Flow Index (MFI) Institutional Accumulation",
-    category: "Mean Reversion",
-    symbol: "BTC/USDT",
-    timeframe: "1h",
-    description: "Volume-weighted RSI showing smart money accumulation when MFI drops under 20.",
+  }),
+  define("strat-029", "Money Flow Index (MFI) Reversal", "Mean Reversion", "BTC/USDT", "1h", "Buys when the volume-weighted Money Flow Index climbs back above 20.", {
+    entry: [[{ type: 'MFI', parameters: { period: 14 } }, 'CROSSES_ABOVE', 20]],
+    exit: [[{ type: 'MFI', parameters: { period: 14 } }, 'GREATER_THAN', 75]],
+    risk: { stopLossPercentage: 2.8, takeProfitPercentage: 7.5 },
     leverage: 5,
-    stopLoss: 2.8,
-    takeProfit: 7.5,
-    strategyDSL: makeDsl(
-      "Money Flow Index Accumulation", "BTC/USDT", "1h",
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: 25, label: "MFI crosses above 25" }],
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 70, label: "MFI > 70" }],
-      5, 2.8, 7.5
-    )
-  },
-  {
-    id: "strat-030",
-    name: "Keltner Channel Reversal Long",
-    category: "Mean Reversion",
-    symbol: "BNB/USDT",
-    timeframe: "15m",
-    description: "Volatility bands based on Average True Range fading price returning inside envelope.",
+  }),
+  define("strat-030", "Keltner Channel Reversal Long", "Mean Reversion", "BNB/USDT", "15m", "Buys a close back inside the lower Keltner Channel and leaves at its middle.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'KELTNER_LOWER', parameters: { period: 20, multiplier: 2 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'KELTNER_MIDDLE', parameters: { period: 20, multiplier: 2 } }]],
+    risk: { stopLossPercentage: 2.2, takeProfitPercentage: 5.5 },
     leverage: 7,
-    stopLoss: 2.2,
-    takeProfit: 5.5,
-    strategyDSL: makeDsl(
-      "Keltner Channel Reversal Long", "BNB/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_LOWER", label: "Price re-enters Keltner Band" }],
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_MIDDLE", label: "Keltner Mid Target" }],
-      7, 2.2, 5.5
-    )
-  },
-  {
-    id: "strat-031",
-    name: "Rate of Change (ROC) Exhaustion Rebound",
-    category: "Mean Reversion",
-    symbol: "SOL/USDT",
-    timeframe: "15m",
-    description: "Momentum velocity reaches negative 3-sigma velocity threshold then snaps back.",
+  }),
+  define("strat-031", "Rate of Change Exhaustion Rebound", "Mean Reversion", "SOL/USDT", "15m", "Buys when the 12-candle price change recovers above -3%.", {
+    entry: [[{ type: 'CHANGE_PCT', parameters: { period: 12 } }, 'CROSSES_ABOVE', -3]],
+    exit: [[{ type: 'CHANGE_PCT', parameters: { period: 12 } }, 'GREATER_THAN', 3]],
+    risk: { stopLossPercentage: 2.4, takeProfitPercentage: 5.8 },
     leverage: 8,
-    stopLoss: 2.4,
-    takeProfit: 5.8,
-    strategyDSL: makeDsl(
-      "ROC Exhaustion Rebound", "SOL/USDT", "15m",
-      [{ left: "RSI", leftParams: { period: 9 }, comp: "CROSSES_ABOVE", right: 28, label: "ROC Snapback" }],
-      [{ left: "RSI", leftParams: { period: 9 }, comp: "GREATER_THAN", right: 65, label: "ROC Normalization" }],
-      8, 2.4, 5.8
-    )
-  },
+  }),
   {
     id: "strat-032",
-    name: "DeMarker Cycle Extremum Reversal",
+    name: "RSI(13) Cycle Reversal",
     category: "Mean Reversion",
     symbol: "ARB/USDT",
     timeframe: "1h",
-    description: "Compares current price highs/lows to previous bar extremes to pinpoint cycle lows.",
+    description: "Buys when the 13-period RSI climbs back above 30.",
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 6.8,
     strategyDSL: makeDsl(
-      "DeMarker Cycle Extremum Reversal", "ARB/USDT", "1h",
+      "RSI(13) Cycle Reversal", "ARB/USDT", "1h",
       [{ left: "RSI", leftParams: { period: 13 }, comp: "CROSSES_ABOVE", right: 30, label: "DeMarker > 0.30" }],
       [{ left: "RSI", leftParams: { period: 13 }, comp: "GREATER_THAN", right: 70, label: "DeMarker > 0.70" }],
       6, 2.8, 6.8
     )
   },
-  {
-    id: "strat-033",
-    name: "Ultimate Oscillator 3-Period Divergence",
-    category: "Mean Reversion",
-    symbol: "OP/USDT",
-    timeframe: "1h",
-    description: "Combines 7, 14, and 28-period buying pressure to capture multi-cycle reversals.",
+  define("strat-033", "RSI Bullish Divergence Reversal", "Mean Reversion", "OP/USDT", "1h", "Buys when price makes a lower low but RSI makes a higher low.", {
+    entry: [[{ type: 'RSI_DIVERGENCE', parameters: { period: 14, lookback: 30 } }, 'EQUAL', 1]],
+    exit: [[{ type: 'RSI', parameters: { period: 14 } }, 'GREATER_THAN', 65]],
+    risk: { stopLossPercentage: 3, takeProfitPercentage: 7.2 },
     leverage: 6,
-    stopLoss: 3.0,
-    takeProfit: 7.2,
-    strategyDSL: makeDsl(
-      "Ultimate Oscillator Divergence", "OP/USDT", "1h",
-      [{ left: "RSI", leftParams: { period: 28 }, comp: "CROSSES_ABOVE", right: 35, label: "UO crosses 35" }],
-      [{ left: "RSI", leftParams: { period: 28 }, comp: "GREATER_THAN", right: 65, label: "UO > 65" }],
-      6, 3.0, 7.2
-    )
-  },
-  {
-    id: "strat-034",
-    name: "Envelope Percentage Band Bounce (3%)",
-    category: "Mean Reversion",
-    symbol: "ETH/USDT",
-    timeframe: "15m",
-    description: "Places fixed 3% displacement envelope around 20-period SMA to scalp deviations.",
+  }),
+  define("strat-034", "Envelope Percentage Band Bounce (3%)", "Mean Reversion", "ETH/USDT", "15m", "Buys a recovery from 3% below the 20 SMA and leaves at the average.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'SMA', parameters: { period: 20, factor: 0.97 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'SMA', parameters: { period: 20 } }]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 4.8 },
     leverage: 8,
-    stopLoss: 2.0,
-    takeProfit: 4.8,
-    strategyDSL: makeDsl(
-      "Envelope Percentage Band Bounce", "ETH/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_LOWER", label: "Price > Lower Envelope" }],
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "SMA", rightParams: { period: 20 }, label: "Exit at Base SMA" }],
-      8, 2.0, 4.8
-    )
-  },
+  }),
   {
     id: "strat-035",
-    name: "Relative Volatility Index (RVI) Reversal",
+    name: "Fast RSI(10) Reversal",
     category: "Mean Reversion",
     symbol: "BTC/USDT",
     timeframe: "15m",
-    description: "Measures standard deviation direction to isolate high-conviction turning points.",
+    description: "Buys when the 10-period RSI climbs back above 30.",
     leverage: 7,
-    stopLoss: 2.4,
-    takeProfit: 5.6,
     strategyDSL: makeDsl(
-      "Relative Volatility Index Reversal", "BTC/USDT", "15m",
+      "Fast RSI(10) Reversal", "BTC/USDT", "15m",
       [{ left: "RSI", leftParams: { period: 10 }, comp: "CROSSES_ABOVE", right: 30, label: "RVI crosses 30" }],
       [{ left: "RSI", leftParams: { period: 10 }, comp: "GREATER_THAN", right: 68, label: "RVI > 68" }],
       7, 2.4, 5.6
     )
   },
-  {
-    id: "strat-036",
-    name: "True Strength Index (TSI) Oversold Cross",
-    category: "Mean Reversion",
-    symbol: "SOL/USDT",
-    timeframe: "15m",
-    description: "Double smoothed momentum indicator filtering noise for clean oscillator crossovers.",
+  define("strat-036", "MACD Cross Below Zero", "Mean Reversion", "SOL/USDT", "15m", "Buys a MACD signal cross while MACD is still negative.", {
+    entry: [[{ type: 'MACD' }, 'CROSSES_ABOVE', { type: 'MACD_SIGNAL' }], [{ type: 'MACD' }, 'LESS_THAN', 0]],
+    exit: [[{ type: 'MACD' }, 'CROSSES_BELOW', { type: 'MACD_SIGNAL' }]],
+    risk: { stopLossPercentage: 2.2, takeProfitPercentage: 5.4 },
     leverage: 9,
-    stopLoss: 2.2,
-    takeProfit: 5.4,
-    strategyDSL: makeDsl(
-      "TSI Oversold Cross", "SOL/USDT", "15m",
-      [{ left: "MACD", comp: "CROSSES_ABOVE", right: "MACD_SIGNAL", label: "TSI Line crosses Signal" }],
-      [{ left: "MACD", comp: "CROSSES_BELOW", right: "MACD_SIGNAL", label: "TSI Line crosses below" }],
-      9, 2.2, 5.4
-    )
-  },
+  }),
   {
     id: "strat-037",
-    name: "Chande Momentum Oscillator (CMO) Bounce",
+    name: "Deep RSI Bounce (25)",
     category: "Mean Reversion",
     symbol: "LINK/USDT",
     timeframe: "1h",
-    description: "Calculates momentum on both up and down days, triggering at -50 oversold.",
+    description: "Buys when the hourly RSI climbs back above 25.",
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 7.0,
     strategyDSL: makeDsl(
-      "Chande Momentum Oscillator Bounce", "LINK/USDT", "1h",
+      "Deep RSI Bounce (25)", "LINK/USDT", "1h",
       [{ left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: 25, label: "CMO crosses -50" }],
       [{ left: "RSI", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 65, label: "CMO > +50" }],
       6, 2.8, 7.0
     )
   },
-  {
-    id: "strat-038",
-    name: "Fisher Transform Cycle Reversal",
-    category: "Mean Reversion",
-    symbol: "NEAR/USDT",
-    timeframe: "15m",
-    description: "Normalizes price distribution into Gaussian bell curve to detect statistical outliers.",
+  define("strat-038", "Stochastic RSI Cycle Reversal", "Mean Reversion", "NEAR/USDT", "15m", "Buys when Stochastic RSI climbs back above 15.", {
+    entry: [[{ type: 'STOCH_RSI_K' }, 'CROSSES_ABOVE', 15]],
+    exit: [[{ type: 'STOCH_RSI_K' }, 'GREATER_THAN', 85]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 5 },
     leverage: 8,
-    stopLoss: 2.0,
-    takeProfit: 5.0,
-    strategyDSL: makeDsl(
-      "Fisher Transform Cycle Reversal", "NEAR/USDT", "15m",
-      [{ left: "STOCHASTIC_K", comp: "CROSSES_ABOVE", right: 15, label: "Fisher Extreme Reversal" }],
-      [{ left: "STOCHASTIC_K", comp: "GREATER_THAN", right: 85, label: "Fisher Exit" }],
-      8, 2.0, 5.0
-    )
-  },
+  }),
   {
     id: "strat-039",
-    name: "Detrended Price Oscillator (DPO) Reversion",
+    name: "SMA 21 Reclaim",
     category: "Mean Reversion",
     symbol: "BNB/USDT",
     timeframe: "1h",
-    description: "Eliminates long-term trend to emphasize intermediate cyclical buy points.",
+    description: "Buys when price closes back above its 21-candle average.",
     leverage: 5,
-    stopLoss: 3.0,
-    takeProfit: 6.8,
     strategyDSL: makeDsl(
-      "Detrended Price Oscillator Reversion", "BNB/USDT", "1h",
+      "SMA 21 Reclaim", "BNB/USDT", "1h",
       [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "SMA", rightParams: { period: 21 }, label: "DPO Cycle Bottom" }],
       [{ left: "PRICE", comp: "CROSSES_BELOW", right: "SMA", rightParams: { period: 21 }, label: "DPO Cycle Top" }],
       5, 3.0, 6.8
@@ -750,16 +528,14 @@ const MEAN_REVERSION_STRATEGIES: BenchmarkStrategyItem[] = [
   },
   {
     id: "strat-040",
-    name: "Dynamic RSI Adaptive Band Bounce",
+    name: "RSI 32/68 Band Bounce",
     category: "Mean Reversion",
     symbol: "BTC/USDT",
     timeframe: "15m",
-    description: "Combines 14 RSI with Bollinger Bands applied directly on the oscillator curve.",
+    description: "Buys when RSI climbs back above 32 and leaves above 68.",
     leverage: 7,
-    stopLoss: 2.5,
-    takeProfit: 6.0,
     strategyDSL: makeDsl(
-      "Dynamic RSI Adaptive Band Bounce", "BTC/USDT", "15m",
+      "RSI 32/68 Band Bounce", "BTC/USDT", "15m",
       [{ left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: 32, label: "RSI crosses Band Bottom" }],
       [{ left: "RSI", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 68, label: "RSI crosses Band Top" }],
       7, 2.5, 6.0
@@ -769,662 +545,248 @@ const MEAN_REVERSION_STRATEGIES: BenchmarkStrategyItem[] = [
 
 // 3. Breakout & Volatility Squeeze Strategies (15 items: 41 to 55)
 const BREAKOUT_STRATEGIES: BenchmarkStrategyItem[] = [
-  {
-    id: "strat-041",
-    name: "Donchian 20-Day Turtle Breakout",
-    category: "Breakout & Squeeze",
-    symbol: "BTC/USDT",
-    timeframe: "1d",
-    description: "The classic trend following breakout system entering on 20-day highs.",
-    leverage: 3,
-    stopLoss: 4.5,
-    takeProfit: 15.0,
-    strategyDSL: makeDsl(
-      "Donchian 20-Day Turtle Breakout", "BTC/USDT", "1d",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "SMA", rightParams: { period: 20 }, label: "20-Day High Breakout" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "SMA", rightParams: { period: 10 }, label: "10-Day Low Exit" }],
-      3, 4.5, 15.0
-    )
-  },
-  {
-    id: "strat-042",
-    name: "TTM / Bollinger-Keltner Volatility Squeeze",
-    category: "Breakout & Squeeze",
-    symbol: "ETH/USDT",
-    timeframe: "1h",
-    description: "Fires when Bollinger Bands expand outside Keltner Channel after compression.",
+  define("strat-041", "Donchian 20-Day Turtle Breakout", "Breakout & Squeeze", "BTC/USDT", "1d", "Buys a new 20-day high and leaves at a 10-day low, with a stop two ATRs away.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'DONCHIAN_HIGH', parameters: { period: 20 } }]],
+    exit: [[{ type: 'PRICE' }, 'LESS_THAN', { type: 'DONCHIAN_LOW', parameters: { period: 10 } }]],
+    risk: { stopLossAtrMultiple: 2 },
+    allocation: 100,
+  }),
+  define("strat-042", "Bollinger-Keltner Volatility Squeeze", "Breakout & Squeeze", "ETH/USDT", "1h", "Waits for the Bollinger Bands to sit inside the Keltner Channel, then buys the upward break.", {
+    entry: [[{ type: 'BOLLINGER_UPPER', offset: 1, parameters: { period: 20, multiplier: 2 } }, 'LESS_THAN', { type: 'KELTNER_UPPER', offset: 1, parameters: { period: 20, multiplier: 1.5 } }], [{ type: 'BOLLINGER_LOWER', offset: 1, parameters: { period: 20, multiplier: 2 } }, 'GREATER_THAN', { type: 'KELTNER_LOWER', offset: 1, parameters: { period: 20, multiplier: 1.5 } }], [{ type: 'PRICE' }, 'GREATER_THAN', { type: 'BOLLINGER_UPPER', parameters: { period: 20, multiplier: 2 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'BOLLINGER_MIDDLE', parameters: { period: 20, multiplier: 2 } }]],
+    risk: { stopLossPercentage: 2.6, takeProfitPercentage: 7 },
     leverage: 7,
-    stopLoss: 2.6,
-    takeProfit: 7.0,
-    strategyDSL: makeDsl(
-      "Bollinger-Keltner Squeeze Breakout", "ETH/USDT", "1h",
-      [
-        { left: "BOLLINGER_UPPER", comp: "GREATER_THAN", right: "EMA", rightParams: { period: 20 }, label: "Squeeze Expansion" },
-        { left: "MACD", comp: "CROSSES_ABOVE", right: 0, label: "Momentum Fires Long" }
-      ],
-      [{ left: "MACD", comp: "CROSSES_BELOW", right: 0, label: "Momentum Cools Off" }],
-      7, 2.6, 7.0
-    )
-  },
-  {
-    id: "strat-043",
-    name: "ATR Expansion Volatility Breakout",
-    category: "Breakout & Squeeze",
-    symbol: "SOL/USDT",
-    timeframe: "15m",
-    description: "Detects 1.8x expansion in Average True Range signaling institutional breakout.",
+  }),
+  define("strat-043", "ATR Expansion Volatility Breakout", "Breakout & Squeeze", "SOL/USDT", "15m", "Buys a cross above the 20 EMA when ATR is 30% larger than ten candles ago.", {
+    entry: [[{ type: 'ATR', parameters: { period: 14 } }, 'GREATER_THAN', { type: 'ATR', offset: 10, parameters: { period: 14, factor: 1.3 } }], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 20 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 20 } }]],
+    risk: { stopLossPercentage: 2.2, takeProfitPercentage: 6 },
     leverage: 8,
-    stopLoss: 2.2,
-    takeProfit: 6.0,
-    strategyDSL: makeDsl(
-      "ATR Expansion Volatility Breakout", "SOL/USDT", "15m",
-      [
-        { left: "ATR", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 1.5, label: "ATR Surge" },
-        { left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 20 }, label: "Price > 20 EMA" }
-      ],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 20 }, label: "Price < 20 EMA" }],
-      8, 2.2, 6.0
-    )
-  },
+  }),
   {
     id: "strat-044",
-    name: "Opening Range Breakout (ORB 15m)",
+    name: "15m Upper Band Breakout",
     category: "Breakout & Squeeze",
     symbol: "BTC/USDT",
     timeframe: "15m",
-    description: "Enters on breakout of the first 15-minute candle range of the new daily session.",
+    description: "Buys a close above the upper Bollinger Band on 15m candles.",
     leverage: 6,
-    stopLoss: 2.5,
-    takeProfit: 6.5,
     strategyDSL: makeDsl(
-      "Opening Range Breakout (ORB)", "BTC/USDT", "15m",
+      "15m Upper Band Breakout", "BTC/USDT", "15m",
       [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_UPPER", label: "Breakout of Session High" }],
       [{ left: "PRICE", comp: "CROSSES_BELOW", right: "BOLLINGER_MIDDLE", label: "Session Midpoint Exit" }],
       6, 2.5, 6.5
     )
   },
-  {
-    id: "strat-045",
-    name: "Volume Spike 2.5x Breakout",
-    category: "Breakout & Squeeze",
-    symbol: "DOGE/USDT",
-    timeframe: "15m",
-    description: "Detects sudden 250% surge above 20-period volume SMA with positive candle close.",
+  define("strat-045", "Volume Spike 2.5x Breakout", "Breakout & Squeeze", "DOGE/USDT", "15m", "Buys a cross above the 20 EMA when volume is 2.5 times its average.", {
+    entry: [[{ type: 'VOLUME' }, 'GREATER_THAN', { type: 'VOLUME_SMA', parameters: { period: 20, factor: 2.5 } }], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 20 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 20 } }]],
+    risk: { stopLossPercentage: 3, takeProfitPercentage: 8 },
     leverage: 7,
-    stopLoss: 3.0,
-    takeProfit: 8.0,
-    strategyDSL: makeDsl(
-      "Volume Spike Breakout", "DOGE/USDT", "15m",
-      [
-        { left: "VOLUME", comp: "GREATER_THAN", right: "VOLUME_SMA", rightParams: { period: 20 }, label: "Volume > 20 SMA" },
-        { left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 20 }, label: "Bullish Candle Breakout" }
-      ],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 20 }, label: "Mean Return Exit" }],
-      7, 3.0, 8.0
-    )
-  },
-  {
-    id: "strat-046",
-    name: "Bollinger Bandwidth Expansion Surge",
-    category: "Breakout & Squeeze",
-    symbol: "LINK/USDT",
-    timeframe: "1h",
-    description: "Detects explosive BandWidth expansion after 5-day historical volatility lows.",
+  }),
+  define("strat-046", "Bollinger Bandwidth Expansion Surge", "Breakout & Squeeze", "LINK/USDT", "1h", "Buys a break of the upper band when band width has grown 20% in five candles.", {
+    entry: [[{ type: 'BOLLINGER_WIDTH', parameters: { period: 20, multiplier: 2 } }, 'GREATER_THAN', { type: 'BOLLINGER_WIDTH', offset: 5, parameters: { period: 20, multiplier: 2, factor: 1.2 } }], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'BOLLINGER_UPPER', parameters: { period: 20, multiplier: 2 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'BOLLINGER_MIDDLE', parameters: { period: 20, multiplier: 2 } }]],
+    risk: { stopLossPercentage: 2.8, takeProfitPercentage: 7.2 },
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 7.2,
-    strategyDSL: makeDsl(
-      "Bollinger Bandwidth Expansion Surge", "LINK/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_UPPER", label: "Bandwidth Explosion" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "BOLLINGER_MIDDLE", label: "Bandwidth Retraction" }],
-      6, 2.8, 7.2
-    )
-  },
-  {
-    id: "strat-047",
-    name: "52-Week / All-Time High Price Discovery",
-    category: "Breakout & Squeeze",
-    symbol: "SOL/USDT",
-    timeframe: "4h",
-    description: "Rides blue-sky price discovery breakout with progressive trailing stop.",
+  }),
+  define("strat-047", "52-Week High Breakout", "Breakout & Squeeze", "SOL/USDT", "4h", "Buys a 4h close above the highest daily price of the past 52 weeks.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'DONCHIAN_HIGH', timeframe: '1d', parameters: { period: 364 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'SMA', parameters: { period: 100 } }]],
+    risk: { stopLossPercentage: 3.5, takeProfitPercentage: 12 },
     leverage: 5,
-    stopLoss: 3.5,
-    takeProfit: 12.0,
-    strategyDSL: makeDsl(
-      "Blue-Sky Price Discovery Breakout", "SOL/USDT", "4h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "SMA", rightParams: { period: 100 }, label: "100-bar High Discovery" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "SMA", rightParams: { period: 20 }, label: "Trailing 20 SMA Exit" }],
-      5, 3.5, 12.0
-    )
-  },
-  {
-    id: "strat-048",
-    name: "Consolidating Box Range Breakout",
-    category: "Breakout & Squeeze",
-    symbol: "AVAX/USDT",
-    timeframe: "1h",
-    description: "Identifies horizontal consolidation range and fires as boundary breaks with volume.",
+  }),
+  define("strat-048", "Consolidating Range Breakout", "Breakout & Squeeze", "AVAX/USDT", "1h", "Buys a 20-candle high after the Choppiness Index showed a sideways market.", {
+    entry: [[{ type: 'CHOPPINESS', offset: 1, parameters: { period: 14 } }, 'GREATER_THAN', 55], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'DONCHIAN_HIGH', parameters: { period: 20 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 30 } }]],
+    risk: { stopLossPercentage: 2.5, takeProfitPercentage: 6.5 },
     leverage: 7,
-    stopLoss: 2.5,
-    takeProfit: 6.5,
-    strategyDSL: makeDsl(
-      "Consolidating Box Range Breakout", "AVAX/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 30 }, label: "Box Top Breach" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 30 }, label: "Box Middle Exit" }],
-      7, 2.5, 6.5
-    )
-  },
-  {
-    id: "strat-049",
-    name: "Larry Williams Volatility Breakout",
-    category: "Breakout & Squeeze",
-    symbol: "BTC/USDT",
-    timeframe: "1h",
-    description: "Buys open price plus 0.5 times yesterday's range (High - Low).",
+  }),
+  define("strat-049", "24-Hour High Breakout", "Breakout & Squeeze", "BTC/USDT", "1h", "Buys an hourly close above the high of the previous 24 hours.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'DONCHIAN_HIGH', parameters: { period: 24 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 24 } }]],
+    risk: { stopLossPercentage: 2.8, takeProfitPercentage: 7 },
     leverage: 5,
-    stopLoss: 2.8,
-    takeProfit: 7.0,
-    strategyDSL: makeDsl(
-      "Larry Williams Volatility Breakout", "BTC/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 24 }, label: "Range Multiplier Breakthrough" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 24 }, label: "Trailing Stop Exit" }],
-      5, 2.8, 7.0
-    )
-  },
-  {
-    id: "strat-050",
-    name: "Dual Thrust Intraday Range Breakout",
-    category: "Breakout & Squeeze",
-    symbol: "ETH/USDT",
-    timeframe: "15m",
-    description: "Institutional range trigger using asymmetrical upper and lower trigger bands.",
+  }),
+  define("strat-050", "16-Candle High Breakout with Volume", "Breakout & Squeeze", "ETH/USDT", "15m", "Buys a new 16-candle high on above-average volume.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'DONCHIAN_HIGH', parameters: { period: 16 } }], [{ type: 'VOLUME' }, 'GREATER_THAN', { type: 'VOLUME_SMA', parameters: { period: 20, factor: 1.5 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 16 } }]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 5.5 },
     leverage: 8,
-    stopLoss: 2.0,
-    takeProfit: 5.5,
-    strategyDSL: makeDsl(
-      "Dual Thrust Intraday Breakout", "ETH/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 16 }, label: "Upper Thrust Trigger" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 16 }, label: "Lower Thrust Exit" }],
-      8, 2.0, 5.5
-    )
-  },
-  {
-    id: "strat-051",
-    name: "Standard Deviation 3-Sigma Surge Long",
-    category: "Breakout & Squeeze",
-    symbol: "NEAR/USDT",
-    timeframe: "15m",
-    description: "Momentum continuation following rare 3-sigma price impulse candles.",
+  }),
+  define("strat-051", "Standard Deviation 3-Sigma Surge Long", "Breakout & Squeeze", "NEAR/USDT", "15m", "Buys a close more than three standard deviations above the 20-candle average.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'BOLLINGER_UPPER', parameters: { period: 20, multiplier: 3 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'BOLLINGER_MIDDLE', parameters: { period: 20 } }]],
+    risk: { stopLossPercentage: 2.2, takeProfitPercentage: 6.2 },
     leverage: 8,
-    stopLoss: 2.2,
-    takeProfit: 6.2,
-    strategyDSL: makeDsl(
-      "3-Sigma Volatility Surge", "NEAR/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_UPPER", label: "3-Sigma Upper Breach" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "BOLLINGER_MIDDLE", label: "Consolidation Re-entry" }],
-      8, 2.2, 6.2
-    )
-  },
-  {
-    id: "strat-052",
-    name: "Narrow Range 7 (NR7) Volatility Expansion",
-    category: "Breakout & Squeeze",
-    symbol: "OP/USDT",
-    timeframe: "1h",
-    description: "Trades after lowest volatility candle in 7 periods, catching rapid directional moves.",
+  }),
+  define("strat-052", "Low-Volatility 7-Candle Breakout", "Breakout & Squeeze", "OP/USDT", "1h", "Buys a 7-candle high when ATR was in the lowest quarter of its recent range.", {
+    entry: [[{ type: 'ATR_PERCENTILE', offset: 1, parameters: { period: 7, lookback: 100 } }, 'LESS_THAN', 25], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'DONCHIAN_HIGH', parameters: { period: 7 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 20 } }]],
+    risk: { stopLossPercentage: 2.8, takeProfitPercentage: 7.5 },
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 7.5,
-    strategyDSL: makeDsl(
-      "NR7 Compression Breakout", "OP/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 20 }, label: "Post-NR7 Expansion" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 20 }, label: "Reversal Stop" }],
-      6, 2.8, 7.5
-    )
-  },
-  {
-    id: "strat-053",
-    name: "Inside Bar Breakout Momentum",
-    category: "Breakout & Squeeze",
-    symbol: "ARB/USDT",
-    timeframe: "15m",
-    description: "Enters on breakout of mother candle boundaries following coiling price consolidation.",
+  }),
+  define("strat-053", "Inside Bar Breakout Momentum", "Breakout & Squeeze", "ARB/USDT", "15m", "Buys a close above the candle that contained the previous inside bar.", {
+    entry: [[{ type: 'INSIDE_BAR', offset: 1 }, 'EQUAL', 1], [{ type: 'PRICE' }, 'GREATER_THAN', { type: 'PRICE', source: 'high', offset: 2 }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 15 } }]],
+    risk: { stopLossPercentage: 2.5, takeProfitPercentage: 6 },
     leverage: 7,
-    stopLoss: 2.5,
-    takeProfit: 6.0,
-    strategyDSL: makeDsl(
-      "Inside Bar Breakout Momentum", "ARB/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 15 }, label: "Mother Bar High Cleared" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 15 }, label: "Inside Bar Low Exit" }],
-      7, 2.5, 6.0
-    )
-  },
-  {
-    id: "strat-054",
-    name: "Keltner Upper Channel Squeeze Runner",
-    category: "Breakout & Squeeze",
-    symbol: "BTC/USDT",
-    timeframe: "1h",
-    description: "Clings to upper Keltner channel band during strong sustained bull trends.",
+  }),
+  define("strat-054", "Keltner Upper Channel Runner", "Breakout & Squeeze", "BTC/USDT", "1h", "Buys a close above the upper Keltner Channel and holds until it falls below the middle.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'KELTNER_UPPER', parameters: { period: 20, multiplier: 2 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'KELTNER_MIDDLE', parameters: { period: 20, multiplier: 2 } }]],
+    risk: { stopLossPercentage: 3, takeProfitPercentage: 8.5 },
     leverage: 5,
-    stopLoss: 3.0,
-    takeProfit: 8.5,
-    strategyDSL: makeDsl(
-      "Keltner Upper Channel Squeeze", "BTC/USDT", "1h",
-      [{ left: "PRICE", comp: "GREATER_THAN", right: "BOLLINGER_UPPER", label: "Upper Channel Ride" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "BOLLINGER_MIDDLE", label: "Channel Fallback Exit" }],
-      5, 3.0, 8.5
-    )
-  },
-  {
-    id: "strat-055",
-    name: "Historical Volatility Ratio (HVR) Breakout",
-    category: "Breakout & Squeeze",
-    symbol: "SOL/USDT",
-    timeframe: "15m",
-    description: "Ratios 10-day short-term volatility to 100-day baseline to time expansion cycles.",
+  }),
+  define("strat-055", "ATR Percentile Breakout", "Breakout & Squeeze", "SOL/USDT", "15m", "Buys above the 25 EMA when ATR rises into the top 30% of its recent range.", {
+    entry: [[{ type: 'ATR_PERCENTILE', parameters: { period: 14, lookback: 100 } }, 'CROSSES_ABOVE', 70], [{ type: 'PRICE' }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 25 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 25 } }]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 5.5 },
     leverage: 9,
-    stopLoss: 2.0,
-    takeProfit: 5.5,
-    strategyDSL: makeDsl(
-      "Historical Volatility Ratio Breakout", "SOL/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 25 }, label: "HVR Surge Threshold" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 25 }, label: "HVR Mean Return" }],
-      9, 2.0, 5.5
-    )
-  }
+  })
 ]
 
 // 4. Order Flow, Microstructure & VWAP Strategies (15 items: 56 to 70)
 const ORDER_FLOW_STRATEGIES: BenchmarkStrategyItem[] = [
-  {
-    id: "strat-056",
-    name: "Institutional VWAP Deviation Bounce",
-    category: "Order Flow & VWAP",
-    symbol: "BTC/USDT",
-    timeframe: "15m",
-    description: "Scalps institutional price discovery when price pulls back to the session VWAP line.",
+  define("strat-056", "VWAP Deviation Bounce (1%)", "Order Flow & VWAP", "BTC/USDT", "15m", "Buys a recovery from 1% below the daily VWAP and leaves at the VWAP.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'VWAP', parameters: { factor: 0.99 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'VWAP' }]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 5 },
     leverage: 8,
-    stopLoss: 2.0,
-    takeProfit: 5.0,
-    strategyDSL: makeDsl(
-      "Institutional VWAP Bounce", "BTC/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "VWAP", label: "Price crosses above VWAP" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "VWAP", label: "Price drops below VWAP" }],
-      8, 2.0, 5.0
-    )
-  },
-  {
-    id: "strat-057",
-    name: "On-Balance Volume (OBV) Trend Confirmation",
-    category: "Order Flow & VWAP",
-    symbol: "ETH/USDT",
-    timeframe: "1h",
-    description: "Cumulative volume flow confirms institutional accumulation before breakout.",
+  }),
+  define("strat-057", "On-Balance Volume (OBV) Trend Confirmation", "Order Flow & VWAP", "ETH/USDT", "1h", "Buys a cross above the 30 EMA while OBV is higher than 20 candles ago.", {
+    entry: [[{ type: 'OBV' }, 'GREATER_THAN', { type: 'OBV', offset: 20 }], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 30 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 30 } }]],
+    risk: { stopLossPercentage: 2.8, takeProfitPercentage: 7.2 },
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 7.2,
-    strategyDSL: makeDsl(
-      "OBV Trend Confirmation", "ETH/USDT", "1h",
-      [
-        { left: "OBV", comp: "GREATER_THAN", right: 0, label: "Positive OBV Flow" },
-        { left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 30 }, label: "Price > 30 EMA" }
-      ],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 30 }, label: "Price < 30 EMA" }],
-      6, 2.8, 7.2
-    )
-  },
-  {
-    id: "strat-058",
-    name: "Chaikin Money Flow (CMF > 0.15) Accumulation",
-    category: "Order Flow & VWAP",
-    symbol: "SOL/USDT",
-    timeframe: "1h",
-    description: "Measures volume-weighted accumulation distribution over 20 candles.",
+  }),
+  define("strat-058", "Chaikin Money Flow (CMF > 0.15) Accumulation", "Order Flow & VWAP", "SOL/USDT", "1h", "Buys a cross above the 20 EMA when Chaikin Money Flow is above 0.15.", {
+    entry: [[{ type: 'CMF', parameters: { period: 20 } }, 'GREATER_THAN', 0.15], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 20 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 20 } }]],
+    risk: { stopLossPercentage: 2.5, takeProfitPercentage: 6.5 },
     leverage: 7,
-    stopLoss: 2.5,
-    takeProfit: 6.5,
-    strategyDSL: makeDsl(
-      "Chaikin Money Flow Accumulation", "SOL/USDT", "1h",
-      [
-        { left: "VOLUME", comp: "GREATER_THAN", right: "VOLUME_SMA", rightParams: { period: 20 }, label: "Volume Surge" },
-        { left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 20 }, label: "CMF Accumulation" }
-      ],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 20 }, label: "CMF Distribution" }],
-      7, 2.5, 6.5
-    )
-  },
-  {
-    id: "strat-059",
-    name: "Volume Price Trend (VPT) Breakout",
-    category: "Order Flow & VWAP",
-    symbol: "LINK/USDT",
-    timeframe: "15m",
-    description: "Multiplies volume by percentage change to confirm smart money positioning.",
+  }),
+  define("strat-059", "VWAP Reclaim with Volume", "Order Flow & VWAP", "LINK/USDT", "15m", "Buys a close back above the daily VWAP on 1.5 times average volume.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'VWAP' }], [{ type: 'VOLUME' }, 'GREATER_THAN', { type: 'VOLUME_SMA', parameters: { period: 20, factor: 1.5 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'VWAP' }]],
+    risk: { stopLossPercentage: 2.2, takeProfitPercentage: 5.8 },
     leverage: 8,
-    stopLoss: 2.2,
-    takeProfit: 5.8,
-    strategyDSL: makeDsl(
-      "Volume Price Trend Breakout", "LINK/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "VWAP", label: "VPT crosses signal" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "VWAP", label: "VPT drops below" }],
-      8, 2.2, 5.8
-    )
-  },
-  {
-    id: "strat-060",
-    name: "Volume-Weighted MACD Momentum Cross",
-    category: "Order Flow & VWAP",
-    symbol: "AVAX/USDT",
-    timeframe: "15m",
-    description: "Weights standard MACD calculation by tick volume to filter low-volume traps.",
+  }),
+  define("strat-060", "MACD Cross with Volume", "Order Flow & VWAP", "AVAX/USDT", "15m", "Buys a MACD signal cross on above-average volume.", {
+    entry: [[{ type: 'MACD' }, 'CROSSES_ABOVE', { type: 'MACD_SIGNAL' }], [{ type: 'VOLUME' }, 'GREATER_THAN', { type: 'VOLUME_SMA', parameters: { period: 20 } }]],
+    exit: [[{ type: 'MACD' }, 'CROSSES_BELOW', { type: 'MACD_SIGNAL' }]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 5.2 },
     leverage: 9,
-    stopLoss: 2.0,
-    takeProfit: 5.2,
-    strategyDSL: makeDsl(
-      "Volume-Weighted MACD Momentum", "AVAX/USDT", "15m",
-      [{ left: "MACD", comp: "CROSSES_ABOVE", right: "MACD_SIGNAL", label: "VW-MACD Cross" }],
-      [{ left: "MACD", comp: "CROSSES_BELOW", right: "MACD_SIGNAL", label: "VW-MACD Exit" }],
-      9, 2.0, 5.2
-    )
-  },
-  {
-    id: "strat-061",
-    name: "Force Index 13-Period Impulse Long",
-    category: "Order Flow & VWAP",
-    symbol: "BTC/USDT",
-    timeframe: "15m",
-    description: "Alexander Elder's Force Index combining price direction and transaction volume.",
+  }),
+  define("strat-061", "EMA 13 Impulse with Volume", "Order Flow & VWAP", "BTC/USDT", "15m", "Buys a cross above the 13 EMA on 1.5 times average volume.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 13 } }], [{ type: 'VOLUME' }, 'GREATER_THAN', { type: 'VOLUME_SMA', parameters: { period: 20, factor: 1.5 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 13 } }]],
+    risk: { stopLossPercentage: 2.4, takeProfitPercentage: 6 },
     leverage: 7,
-    stopLoss: 2.4,
-    takeProfit: 6.0,
-    strategyDSL: makeDsl(
-      "Force Index 13 Impulse Long", "BTC/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 13 }, label: "Force Index Positive Shift" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 13 }, label: "Force Index Exhaustion" }],
-      7, 2.4, 6.0
-    )
-  },
-  {
-    id: "strat-062",
-    name: "Ease of Movement (EOM) Low Resistance Advance",
-    category: "Order Flow & VWAP",
-    symbol: "ETH/USDT",
-    timeframe: "1h",
-    description: "Tracks price moving upward with very light resistance on low selling volume.",
+  }),
+  define("strat-062", "Low-Volatility EMA Advance", "Order Flow & VWAP", "ETH/USDT", "1h", "Buys a cross above the 20 EMA while ATR is in the lower part of its recent range.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 20 } }], [{ type: 'ATR_PERCENTILE', parameters: { period: 14, lookback: 100 } }, 'LESS_THAN', 40]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 20 } }]],
+    risk: { stopLossPercentage: 2.8, takeProfitPercentage: 7 },
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 7.0,
-    strategyDSL: makeDsl(
-      "Ease of Movement Advance", "ETH/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 20 }, label: "EOM > 0 Advance" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 20 }, label: "EOM < 0 Pullback" }],
-      6, 2.8, 7.0
-    )
-  },
-  {
-    id: "strat-063",
-    name: "Volume Rate of Change (VROC) Surge Taker",
-    category: "Order Flow & VWAP",
-    symbol: "NEAR/USDT",
-    timeframe: "15m",
-    description: "Identifies institutional block buying where volume acceleration precedes price pop.",
+  }),
+  define("strat-063", "Volume Rate of Change (VROC) Surge", "Order Flow & VWAP", "NEAR/USDT", "15m", "Buys a cross above the 14 EMA when volume has doubled from 14 candles ago.", {
+    entry: [[{ type: 'VOLUME' }, 'GREATER_THAN', { type: 'VOLUME', offset: 14, parameters: { factor: 2 } }], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 14 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 14 } }]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 5.5 },
     leverage: 8,
-    stopLoss: 2.0,
-    takeProfit: 5.5,
-    strategyDSL: makeDsl(
-      "Volume Rate of Change Surge", "NEAR/USDT", "15m",
-      [
-        { left: "VOLUME", comp: "GREATER_THAN", right: "VOLUME_SMA", rightParams: { period: 14 }, label: "VROC Acceleration" },
-        { left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 14 }, label: "Price Follow-Through" }
-      ],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 14 }, label: "Volume Fade" }],
-      8, 2.0, 5.5
-    )
-  },
-  {
-    id: "strat-064",
-    name: "Negative Volume Index (NVI) Smart Money",
-    category: "Order Flow & VWAP",
-    symbol: "BTC/USDT",
-    timeframe: "4h",
-    description: "Tracks price advances on declining volume days when smart money is quiet.",
+  }),
+  define("strat-064", "Quiet-Volume SMA 50 Trend", "Order Flow & VWAP", "BTC/USDT", "4h", "Buys a cross above the 50 SMA on below-average volume.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'SMA', parameters: { period: 50 } }], [{ type: 'VOLUME' }, 'LESS_THAN', { type: 'VOLUME_SMA', parameters: { period: 20 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'SMA', parameters: { period: 50 } }]],
+    risk: { stopLossPercentage: 3.5, takeProfitPercentage: 10 },
     leverage: 4,
-    stopLoss: 3.5,
-    takeProfit: 10.0,
-    strategyDSL: makeDsl(
-      "NVI Smart Money Accumulation", "BTC/USDT", "4h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "SMA", rightParams: { period: 50 }, label: "NVI > 50 SMA" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "SMA", rightParams: { period: 50 }, label: "NVI < 50 SMA" }],
-      4, 3.5, 10.0
-    )
-  },
-  {
-    id: "strat-065",
-    name: "Positive Volume Index (PVI) Retail Expansion",
-    category: "Order Flow & VWAP",
-    symbol: "DOGE/USDT",
-    timeframe: "15m",
-    description: "Trades momentum when volume explodes on high retail participation days.",
+  }),
+  define("strat-065", "High-Volume EMA Reclaim", "Order Flow & VWAP", "DOGE/USDT", "15m", "Buys a cross above the 20 EMA on above-average volume.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 20 } }], [{ type: 'VOLUME' }, 'GREATER_THAN', { type: 'VOLUME_SMA', parameters: { period: 20 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 20 } }]],
+    risk: { stopLossPercentage: 3, takeProfitPercentage: 8 },
     leverage: 6,
-    stopLoss: 3.0,
-    takeProfit: 8.0,
-    strategyDSL: makeDsl(
-      "PVI Retail Expansion", "DOGE/USDT", "15m",
-      [{ left: "VOLUME", comp: "GREATER_THAN", right: "VOLUME_SMA", rightParams: { period: 20 }, label: "PVI Surge" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 20 }, label: "PVI Retraction" }],
-      6, 3.0, 8.0
-    )
-  },
-  {
-    id: "strat-066",
-    name: "Klinger Volume Oscillator Signal Cross",
-    category: "Order Flow & VWAP",
-    symbol: "SOL/USDT",
-    timeframe: "1h",
-    description: "Determines long-term trend of money flow while remaining sensitive to short fluctuations.",
+  }),
+  define("strat-066", "OBV and VWAP Confirmation", "Order Flow & VWAP", "SOL/USDT", "1h", "Buys a close above the daily VWAP while OBV is rising.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'VWAP' }], [{ type: 'OBV' }, 'GREATER_THAN', { type: 'OBV', offset: 10 }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'VWAP' }]],
+    risk: { stopLossPercentage: 2.6, takeProfitPercentage: 6.8 },
     leverage: 7,
-    stopLoss: 2.6,
-    takeProfit: 6.8,
-    strategyDSL: makeDsl(
-      "Klinger Volume Oscillator Cross", "SOL/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "VWAP", label: "KVO Line > Signal Line" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "VWAP", label: "KVO Line < Signal Line" }],
-      7, 2.6, 6.8
-    )
-  },
-  {
-    id: "strat-067",
-    name: "Elder Ray Bull Power Surge Long",
-    category: "Order Flow & VWAP",
-    symbol: "ETH/USDT",
-    timeframe: "15m",
-    description: "Calculates difference between highest price and 13 EMA to quantify buying muscle.",
+  }),
+  define("strat-067", "Rising EMA 13 with RSI Strength", "Order Flow & VWAP", "ETH/USDT", "15m", "Buys when the 13 EMA is rising, price crosses above it and RSI is above 50.", {
+    entry: [[{ type: 'EMA', parameters: { period: 13 } }, 'GREATER_THAN', { type: 'EMA', offset: 3, parameters: { period: 13 } }], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 13 } }], [{ type: 'RSI', parameters: { period: 14 } }, 'GREATER_THAN', 50]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 13 } }]],
+    risk: { stopLossPercentage: 2.2, takeProfitPercentage: 5.6 },
     leverage: 8,
-    stopLoss: 2.2,
-    takeProfit: 5.6,
-    strategyDSL: makeDsl(
-      "Elder Ray Bull Power Surge", "ETH/USDT", "15m",
-      [
-        { left: "PRICE", comp: "GREATER_THAN", right: "EMA", rightParams: { period: 13 }, label: "Price > 13 EMA" },
-        { left: "RSI", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 50, label: "Bull Power Positive" }
-      ],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 13 }, label: "Bull Power Fades" }],
-      8, 2.2, 5.6
-    )
-  },
-  {
-    id: "strat-068",
-    name: "Anchored VWAP Session Open Rebound",
-    category: "Order Flow & VWAP",
-    symbol: "BTC/USDT",
-    timeframe: "5m",
-    description: "Anchors VWAP to the 00:00 UTC session open and trades re-tests of the anchor.",
+  }),
+  define("strat-068", "UTC Session VWAP Rebound", "Order Flow & VWAP", "BTC/USDT", "5m", "Buys a 5m close back above the VWAP that restarts each UTC day.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'SESSION_VWAP' }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'SESSION_VWAP' }]],
+    risk: { stopLossPercentage: 1.6, takeProfitPercentage: 4.2 },
     leverage: 10,
-    stopLoss: 1.6,
-    takeProfit: 4.2,
-    strategyDSL: makeDsl(
-      "Anchored VWAP Session Open", "BTC/USDT", "5m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "VWAP", label: "Price > Daily Anchored VWAP" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "VWAP", label: "Price < Daily Anchored VWAP" }],
-      10, 1.6, 4.2
-    )
-  },
+  }),
   {
     id: "strat-069",
-    name: "VWAP Upper Band Rejection Short",
+    name: "Upper Band Rejection Short to VWAP",
     category: "Order Flow & VWAP",
     symbol: "SOL/USDT",
     timeframe: "15m",
-    description: "Fades overbought standard deviation 2 upper VWAP band back to the mean.",
+    description: "Shorts a close back below the upper Bollinger Band and leaves below the daily VWAP.",
     leverage: 7,
-    stopLoss: 2.5,
-    takeProfit: 5.5,
     strategyDSL: makeDsl(
-      "VWAP Upper Band Rejection Short", "SOL/USDT", "15m",
+      "Upper Band Rejection Short to VWAP", "SOL/USDT", "15m",
       [{ left: "PRICE", comp: "CROSSES_BELOW", right: "BOLLINGER_UPPER", label: "Upper VWAP Band Exhaustion" }],
       [{ left: "PRICE", comp: "CROSSES_BELOW", right: "VWAP", label: "Cover at VWAP Baseline" }],
       7, 2.5, 5.5, true
     )
   },
-  {
-    id: "strat-070",
-    name: "Accumulation/Distribution (A/D) Line Surge",
-    category: "Order Flow & VWAP",
-    symbol: "BNB/USDT",
-    timeframe: "1h",
-    description: "Assesses cumulative institutional volume by measuring close relative to high and low.",
+  define("strat-070", "OBV Accumulation Surge", "Order Flow & VWAP", "BNB/USDT", "1h", "Buys a cross above the 40 EMA while OBV is higher than ten candles ago.", {
+    entry: [[{ type: 'OBV' }, 'GREATER_THAN', { type: 'OBV', offset: 10 }], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 40 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 40 } }]],
+    risk: { stopLossPercentage: 2.8, takeProfitPercentage: 7.2 },
     leverage: 5,
-    stopLoss: 2.8,
-    takeProfit: 7.2,
-    strategyDSL: makeDsl(
-      "Accumulation Distribution Surge", "BNB/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 40 }, label: "A/D Cumulative Inflow" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 40 }, label: "A/D Outflow Exit" }],
-      5, 2.8, 7.2
-    )
-  }
+  })
 ]
 
 // 5. Multi-Timeframe & Regime Filtered Strategies (15 items: 71 to 85)
 const MULTI_TIMEFRAME_STRATEGIES: BenchmarkStrategyItem[] = [
-  {
-    id: "strat-071",
-    name: "4H Macro Trend + 15M RSI Pullback",
-    category: "Multi-Timeframe",
-    symbol: "BTC/USDT",
-    timeframe: "15m",
-    description: "Only longs when 4h trend is bullish (Price > 200 EMA) and 15m RSI dips under 35.",
+  define("strat-071", "4H Macro Trend + 15M RSI Pullback", "Multi-Timeframe", "BTC/USDT", "15m", "Buys a 15m RSI recovery while the 4h close is above its 200 EMA.", {
+    entry: [[{ type: 'PRICE', timeframe: '4h' }, 'GREATER_THAN', { type: 'EMA', timeframe: '4h', parameters: { period: 200 } }], [{ type: 'RSI', parameters: { period: 14 } }, 'CROSSES_ABOVE', 35]],
+    exit: [[{ type: 'RSI', parameters: { period: 14 } }, 'GREATER_THAN', 70]],
+    risk: { stopLossPercentage: 2.2, takeProfitPercentage: 6 },
     leverage: 8,
-    stopLoss: 2.2,
-    takeProfit: 6.0,
-    strategyDSL: makeDsl(
-      "4H Trend + 15M RSI Pullback", "BTC/USDT", "15m",
-      [
-        { left: "PRICE", comp: "GREATER_THAN", right: "EMA", rightParams: { period: 200 }, label: "4H Bull Regime" },
-        { left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: 35, label: "15M Dip Recovered" }
-      ],
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 70, label: "15M RSI > 70" }],
-      8, 2.2, 6.0
-    )
-  },
-  {
-    id: "strat-072",
-    name: "Daily Regime (ADX > 25) + 1H MACD Trigger",
-    category: "Multi-Timeframe",
-    symbol: "ETH/USDT",
-    timeframe: "1h",
-    description: "Daily ADX confirms strong macro market regime before taking 1h MACD entries.",
+  }),
+  define("strat-072", "Daily Regime (ADX > 25) + 1H MACD Trigger", "Multi-Timeframe", "ETH/USDT", "1h", "Buys an hourly MACD cross while the daily ADX is above 25.", {
+    entry: [[{ type: 'ADX', timeframe: '1d', parameters: { period: 14 } }, 'GREATER_THAN', 25], [{ type: 'MACD' }, 'CROSSES_ABOVE', { type: 'MACD_SIGNAL' }]],
+    exit: [[{ type: 'MACD' }, 'CROSSES_BELOW', { type: 'MACD_SIGNAL' }]],
+    risk: { stopLossPercentage: 2.8, takeProfitPercentage: 7.5 },
     leverage: 6,
-    stopLoss: 2.8,
-    takeProfit: 7.5,
-    strategyDSL: makeDsl(
-      "Daily Regime + 1H MACD Trigger", "ETH/USDT", "1h",
-      [
-        { left: "ADX", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 25, label: "Daily ADX > 25" },
-        { left: "MACD", comp: "CROSSES_ABOVE", right: "MACD_SIGNAL", label: "1H MACD Crossover" }
-      ],
-      [{ left: "MACD", comp: "CROSSES_BELOW", right: "MACD_SIGNAL", label: "1H MACD Exit" }],
-      6, 2.8, 7.5
-    )
-  },
-  {
-    id: "strat-073",
-    name: "Alexander Elder Triple Screen System",
-    category: "Multi-Timeframe",
-    symbol: "SOL/USDT",
-    timeframe: "15m",
-    description: "Screen 1: Macro Trend (4h). Screen 2: Oscillator Wave (1h). Screen 3: Intraday Trigger (15m).",
+  }),
+  define("strat-073", "Triple Screen (4h, 1h, 15m)", "Multi-Timeframe", "SOL/USDT", "15m", "Needs a rising 4h MACD histogram, a 1h stochastic dip and a 15m close above the prior high.", {
+    entry: [[{ type: 'MACD_HISTOGRAM', timeframe: '4h' }, 'GREATER_THAN', { type: 'MACD_HISTOGRAM', timeframe: '4h', offset: 1 }], [{ type: 'STOCHASTIC_K', timeframe: '1h', parameters: { period: 14 } }, 'LESS_THAN', 40], [{ type: 'PRICE' }, 'GREATER_THAN', { type: 'PRICE', source: 'high', offset: 1 }]],
+    exit: [[{ type: 'STOCHASTIC_K', timeframe: '1h', parameters: { period: 14 } }, 'GREATER_THAN', 80]],
+    risk: { stopLossPercentage: 2.4, takeProfitPercentage: 6.8 },
     leverage: 7,
-    stopLoss: 2.4,
-    takeProfit: 6.8,
-    strategyDSL: makeDsl(
-      "Elder Triple Screen System", "SOL/USDT", "15m",
-      [
-        { left: "EMA", leftParams: { period: 50 }, comp: "GREATER_THAN", right: "EMA", rightParams: { period: 200 }, label: "Screen 1: 50 > 200" },
-        { left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: 40, label: "Screen 2: RSI Pullback End" }
-      ],
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 75, label: "Screen 3: Target Hit" }],
-      7, 2.4, 6.8
-    )
-  },
-  {
-    id: "strat-074",
-    name: "Dual Timeframe Supertrend Alignment",
-    category: "Multi-Timeframe",
-    symbol: "AVAX/USDT",
-    timeframe: "15m",
-    description: "Takes trades only when both 1-hour and 15-minute Supertrend indicators are green.",
+  }),
+  define("strat-074", "Dual Timeframe Supertrend Alignment", "Multi-Timeframe", "AVAX/USDT", "15m", "Buys a 15m Supertrend flip while the 4h Supertrend is also bullish.", {
+    entry: [[{ type: 'PRICE', timeframe: '4h' }, 'GREATER_THAN', { type: 'SUPERTREND', timeframe: '4h', parameters: { period: 10, multiplier: 3 } }], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'SUPERTREND', parameters: { period: 10, multiplier: 3 } }]],
+    exit: [[{ type: 'PRICE' }, 'LESS_THAN', { type: 'SUPERTREND', parameters: { period: 10, multiplier: 3 } }]],
+    risk: { stopLossPercentage: 2.5, takeProfitPercentage: 6.2 },
     leverage: 7,
-    stopLoss: 2.5,
-    takeProfit: 6.2,
-    strategyDSL: makeDsl(
-      "Dual Supertrend Alignment", "AVAX/USDT", "15m",
-      [
-        { left: "PRICE", comp: "GREATER_THAN", right: "SUPERTREND", label: "1H Supertrend Bullish" },
-        { left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 20 }, label: "15M Trigger" }
-      ],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 20 }, label: "15M Fallback" }],
-      7, 2.5, 6.2
-    )
-  },
-  {
-    id: "strat-075",
-    name: "Multi-Timeframe Stochastic Confluence",
-    category: "Multi-Timeframe",
-    symbol: "LINK/USDT",
-    timeframe: "15m",
-    description: "Aligns 4h momentum direction with 15m oversold stochastic crossover.",
+  }),
+  define("strat-075", "Multi-Timeframe Stochastic Confluence", "Multi-Timeframe", "LINK/USDT", "15m", "Buys a 15m stochastic cross while the 4h stochastic is also rising.", {
+    entry: [[{ type: 'STOCHASTIC_K', timeframe: '4h', parameters: { period: 14 } }, 'GREATER_THAN', { type: 'STOCHASTIC_D', timeframe: '4h', parameters: { period: 14 } }], [{ type: 'STOCHASTIC_K', parameters: { period: 14 } }, 'CROSSES_ABOVE', { type: 'STOCHASTIC_D', parameters: { period: 14 } }]],
+    exit: [[{ type: 'STOCHASTIC_K', parameters: { period: 14 } }, 'GREATER_THAN', 80]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 5.4 },
     leverage: 8,
-    stopLoss: 2.0,
-    takeProfit: 5.4,
-    strategyDSL: makeDsl(
-      "MTF Stochastic Confluence", "LINK/USDT", "15m",
-      [
-        { left: "EMA", leftParams: { period: 50 }, comp: "GREATER_THAN", right: "EMA", rightParams: { period: 100 }, label: "4H Trend" },
-        { left: "STOCHASTIC_K", comp: "CROSSES_ABOVE", right: "STOCHASTIC_D", label: "15M Stoch Turn" }
-      ],
-      [{ left: "STOCHASTIC_K", comp: "GREATER_THAN", right: 80, label: "Stoch Exhaustion" }],
-      8, 2.0, 5.4
-    )
-  },
-  {
-    id: "strat-076",
-    name: "1D Volume Profile POC + 15M Price Action",
-    category: "Multi-Timeframe",
-    symbol: "BTC/USDT",
-    timeframe: "15m",
-    description: "Trades bounces at the Point of Control (POC) high-volume node from the previous session.",
+  }),
+  define("strat-076", "Daily Trend + 15M VWAP Reclaim", "Multi-Timeframe", "BTC/USDT", "15m", "Buys a 15m close above the VWAP while the daily close is above its 20 EMA.", {
+    entry: [[{ type: 'PRICE', timeframe: '1d' }, 'GREATER_THAN', { type: 'EMA', timeframe: '1d', parameters: { period: 20 } }], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'VWAP' }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'VWAP' }]],
+    risk: { stopLossPercentage: 2, takeProfitPercentage: 5.5 },
     leverage: 8,
-    stopLoss: 2.0,
-    takeProfit: 5.5,
-    strategyDSL: makeDsl(
-      "Daily POC Volume Profile Bounce", "BTC/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "VWAP", label: "Re-test and hold POC Node" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "VWAP", label: "POC Acceptance Lost" }],
-      8, 2.0, 5.5
-    )
-  },
+  }),
   {
     id: "strat-077",
     name: "Multi-Period Moving Average Matrix",
@@ -1433,8 +795,6 @@ const MULTI_TIMEFRAME_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "1h",
     description: "Requires 10, 20, 50, 100, and 200 moving averages to be in strict bull order.",
     leverage: 5,
-    stopLoss: 3.2,
-    takeProfit: 9.0,
     strategyDSL: makeDsl(
       "MA Matrix Alignment", "ETH/USDT", "1h",
       [
@@ -1445,38 +805,22 @@ const MULTI_TIMEFRAME_STRATEGIES: BenchmarkStrategyItem[] = [
       5, 3.2, 9.0
     )
   },
-  {
-    id: "strat-078",
-    name: "Volatility Regime Filtered Trend Capture",
-    category: "Multi-Timeframe",
-    symbol: "SOL/USDT",
-    timeframe: "1h",
-    description: "Filters out high-volatility chop by requiring low ATR before trend entry.",
+  define("strat-078", "Volatility-Filtered Trend Capture", "Multi-Timeframe", "SOL/USDT", "1h", "Buys a 20/50 EMA cross while ATR is below 2% of price.", {
+    entry: [[{ type: 'ATR_PERCENT', parameters: { period: 14 } }, 'LESS_THAN', 2], [{ type: 'EMA', parameters: { period: 20 } }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 50 } }]],
+    exit: [[{ type: 'EMA', parameters: { period: 20 } }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 50 } }]],
+    risk: { stopLossPercentage: 2.6, takeProfitPercentage: 6.8 },
     leverage: 7,
-    stopLoss: 2.6,
-    takeProfit: 6.8,
-    strategyDSL: makeDsl(
-      "Volatility Regime Filtered Trend", "SOL/USDT", "1h",
-      [
-        { left: "ATR", leftParams: { period: 14 }, comp: "LESS_THAN", right: 4.5, label: "Calm Regime" },
-        { left: "EMA", leftParams: { period: 20 }, comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 50 }, label: "Trend Trigger" }
-      ],
-      [{ left: "EMA", leftParams: { period: 20 }, comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 50 }, label: "Exit Trigger" }],
-      7, 2.6, 6.8
-    )
-  },
+  }),
   {
     id: "strat-079",
-    name: "Bull Market Dip Accumulator (BTC/ETH)",
+    name: "Bull Market Dip Accumulator (BTC)",
     category: "Multi-Timeframe",
     symbol: "BTC/USDT",
     timeframe: "4h",
-    description: "Conservative swing system adding exposure only during deep 4-hour pullbacks.",
+    description: "Buys an RSI recovery while price is above its 200 SMA.",
     leverage: 3,
-    stopLoss: 4.0,
-    takeProfit: 12.0,
     strategyDSL: makeDsl(
-      "Bull Market Dip Accumulator", "BTC/USDT", "4h",
+      "Bull Market Dip Accumulator (BTC)", "BTC/USDT", "4h",
       [
         { left: "PRICE", comp: "GREATER_THAN", right: "SMA", rightParams: { period: 200 }, label: "Macro Bull State" },
         { left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: 38, label: "Dip Reversal" }
@@ -1493,8 +837,6 @@ const MULTI_TIMEFRAME_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "4h",
     description: "Shorts overextended bear market bounces when price fails at the declining 50 EMA.",
     leverage: 4,
-    stopLoss: 3.5,
-    takeProfit: 9.5,
     strategyDSL: makeDsl(
       "Bear Market Relief Rally Fader", "ETH/USDT", "4h",
       [
@@ -1513,8 +855,6 @@ const MULTI_TIMEFRAME_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "15m",
     description: "Operates exclusively when ADX < 20, alternating between range top and bottom.",
     leverage: 6,
-    stopLoss: 2.2,
-    takeProfit: 4.8,
     strategyDSL: makeDsl(
       "Choppy Market Range Fader", "BNB/USDT", "15m",
       [
@@ -1527,16 +867,14 @@ const MULTI_TIMEFRAME_STRATEGIES: BenchmarkStrategyItem[] = [
   },
   {
     id: "strat-082",
-    name: "High Beta Altcoin Outperformance Momentum",
+    name: "High-Beta Altcoin Momentum",
     category: "Multi-Timeframe",
     symbol: "SOL/USDT",
     timeframe: "1h",
-    description: "Captures rapid rotation into high-beta alts when BTC dominance consolidates.",
+    description: "Buys a 12/26 EMA cross when RSI is above 55.",
     leverage: 6,
-    stopLoss: 3.0,
-    takeProfit: 8.5,
     strategyDSL: makeDsl(
-      "High Beta Altcoin Momentum", "SOL/USDT", "1h",
+      "High-Beta Altcoin Momentum", "SOL/USDT", "1h",
       [
         { left: "EMA", leftParams: { period: 12 }, comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 26 }, label: "Fast MACD Surge" },
         { left: "RSI", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 55, label: "Bull Strength" }
@@ -1547,38 +885,25 @@ const MULTI_TIMEFRAME_STRATEGIES: BenchmarkStrategyItem[] = [
   },
   {
     id: "strat-083",
-    name: "Relative Strength Index Spread Confirmation",
+    name: "RSI 50-Line Momentum",
     category: "Multi-Timeframe",
     symbol: "NEAR/USDT",
     timeframe: "15m",
-    description: "Compares asset RSI to benchmark RSI to trade relative strength leaders.",
+    description: "Buys when RSI crosses above 50 and leaves when it falls below 45.",
     leverage: 7,
-    stopLoss: 2.5,
-    takeProfit: 6.2,
     strategyDSL: makeDsl(
-      "RSI Spread Leader Strategy", "NEAR/USDT", "15m",
+      "RSI 50-Line Momentum", "NEAR/USDT", "15m",
       [{ left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: 50, label: "RSI Crosses 50 Centerline" }],
       [{ left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_BELOW", right: 45, label: "Strength Weakens" }],
       7, 2.5, 6.2
     )
   },
-  {
-    id: "strat-084",
-    name: "Cross-Asset Correlation Breakout",
-    category: "Multi-Timeframe",
-    symbol: "ARB/USDT",
-    timeframe: "15m",
-    description: "Takes breakout signal when Ethereum leads and Arbitrum beta triggers follower entry.",
+  define("strat-084", "EMA 20 Breakout with ADX", "Multi-Timeframe", "ARB/USDT", "15m", "Buys a cross above the 20 EMA while ADX is above 25.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 20 } }], [{ type: 'ADX', parameters: { period: 14 } }, 'GREATER_THAN', 25]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 20 } }]],
+    risk: { stopLossPercentage: 2.2, takeProfitPercentage: 5.8 },
     leverage: 8,
-    stopLoss: 2.2,
-    takeProfit: 5.8,
-    strategyDSL: makeDsl(
-      "Beta Follower Correlation Breakout", "ARB/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 20 }, label: "Correlated Follower Spike" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 20 }, label: "Trailing Stop Exit" }],
-      8, 2.2, 5.8
-    )
-  },
+  }),
   {
     id: "strat-085",
     name: "Macro Trend Re-accumulation Wave",
@@ -1587,8 +912,6 @@ const MULTI_TIMEFRAME_STRATEGIES: BenchmarkStrategyItem[] = [
     timeframe: "4h",
     description: "Trades the 3rd wave of Wyckoff re-accumulation confirmed by moving average slope.",
     leverage: 4,
-    stopLoss: 3.5,
-    takeProfit: 11.0,
     strategyDSL: makeDsl(
       "Wyckoff Re-accumulation Wave", "BTC/USDT", "4h",
       [
@@ -1602,262 +925,104 @@ const MULTI_TIMEFRAME_STRATEGIES: BenchmarkStrategyItem[] = [
 ]
 
 // 6. Statistical Arbitrage, Grid & Risk Managed Strategies (15 items: 86 to 100)
-const ARBITRAGE_GRID_STRATEGIES: BenchmarkStrategyItem[] = [
+const RISK_MANAGED_STRATEGIES: BenchmarkStrategyItem[] = [
   {
     id: "strat-086",
-    name: "Binance Spot-Futures Basis Cash & Carry",
-    category: "Arbitrage & Grid",
+    name: "EMA 50 Trend Hold",
+    category: "Risk-Managed",
     symbol: "BTC/USDT",
     timeframe: "1h",
-    description: "Delta-neutral cash and carry locking annualized funding yield across spot & perpetuals.",
+    description: "Holds a long position while price is above its 50 EMA. It is not hedged.",
     leverage: 1,
-    stopLoss: 2.0,
-    takeProfit: 6.0,
     strategyDSL: makeDsl(
-      "Spot-Futures Basis Arbitrage", "BTC/USDT", "1h",
+      "EMA 50 Trend Hold", "BTC/USDT", "1h",
       [{ left: "PRICE", comp: "GREATER_THAN", right: "EMA", rightParams: { period: 50 }, label: "Positive Basis Spread" }],
       [{ left: "PRICE", comp: "LESS_THAN", right: "EMA", rightParams: { period: 50 }, label: "Basis Normalization" }],
       1, 2.0, 6.0, false, 50
     )
   },
-  {
-    id: "strat-087",
-    name: "Dynamic Geometric Grid Bot (20 Levels)",
-    category: "Arbitrage & Grid",
-    symbol: "ETH/USDT",
-    timeframe: "15m",
-    description: "Places 20 geometric limit order brackets to harvest high crypto volatility.",
+  define("strat-087", "Choppy Range Band Buyer (ETH)", "Risk-Managed", "ETH/USDT", "15m", "Buys a close back inside the lower Bollinger Band in a sideways market. One position at a time.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'BOLLINGER_LOWER', parameters: { period: 20, multiplier: 2 } }], [{ type: 'CHOPPINESS', parameters: { period: 14 } }, 'GREATER_THAN', 55]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'BOLLINGER_MIDDLE', parameters: { period: 20, multiplier: 2 } }]],
+    risk: { stopLossPercentage: 4, takeProfitPercentage: 8 },
     leverage: 3,
-    stopLoss: 4.0,
-    takeProfit: 8.0,
-    strategyDSL: makeDsl(
-      "Dynamic Geometric Grid Bot", "ETH/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_LOWER", label: "Grid Level Buy Fill" }],
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_MIDDLE", label: "Grid Level Sell Fill" }],
-      3, 4.0, 8.0, false, 30
-    )
-  },
-  {
-    id: "strat-088",
-    name: "Half-Kelly Volatility Sized Breakout",
-    category: "Arbitrage & Grid",
-    symbol: "BTC/USDT",
-    timeframe: "1h",
-    description: "Sizes positions according to half-Kelly criterion (f* = 0.5 * (p - q/b)) to avoid ruin.",
-    leverage: 4,
-    stopLoss: 2.8,
-    takeProfit: 7.5,
-    strategyDSL: makeDsl(
-      "Half-Kelly Volatility Sized", "BTC/USDT", "1h",
-      [{ left: "EMA", leftParams: { period: 20 }, comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 50 }, label: "Half-Kelly Trigger" }],
-      [{ left: "EMA", leftParams: { period: 20 }, comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 50 }, label: "Half-Kelly Exit" }],
-      4, 2.8, 7.5, false, 25
-    )
-  },
-  {
-    id: "strat-089",
-    name: "Annualized 15% Volatility Target Sizing",
-    category: "Arbitrage & Grid",
-    symbol: "SOL/USDT",
-    timeframe: "1h",
-    description: "Dynamically reduces position size when ATR rises to keep portfolio risk constant.",
-    leverage: 5,
-    stopLoss: 2.5,
-    takeProfit: 6.5,
-    strategyDSL: makeDsl(
-      "Volatility Target Portfolio Sizing", "SOL/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 25 }, label: "Constant Risk Entry" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 25 }, label: "Constant Risk Exit" }],
-      5, 2.5, 6.5, false, 35
-    )
-  },
-  {
-    id: "strat-090",
-    name: "ATR Chandelier Trailing Exit Strategy",
-    category: "Arbitrage & Grid",
-    symbol: "BTC/USDT",
-    timeframe: "1h",
-    description: "Hangs trailing stop 3 ATR below highest high reached since entry.",
-    leverage: 6,
-    stopLoss: 2.2,
-    takeProfit: 8.0,
-    strategyDSL: makeDsl(
-      "ATR Chandelier Trailing Exit", "BTC/USDT", "1h",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 21 }, label: "Trend Entry" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 21 }, label: "Chandelier Stop Hit" }],
-      6, 2.2, 8.0
-    )
-  },
-  {
-    id: "strat-091",
-    name: "Delta-Neutral Cross-Exchange Funding Scalper",
-    category: "Arbitrage & Grid",
-    symbol: "ETH/USDT",
-    timeframe: "1h",
-    description: "Longs spot and shorts perpetual futures to collect 8-hour funding rate payments.",
-    leverage: 1,
-    stopLoss: 1.5,
-    takeProfit: 5.0,
-    strategyDSL: makeDsl(
-      "Funding Rate Yield Harvester", "ETH/USDT", "1h",
-      [{ left: "PRICE", comp: "GREATER_THAN", right: "SMA", rightParams: { period: 20 }, label: "Positive Funding State" }],
-      [{ left: "PRICE", comp: "LESS_THAN", right: "SMA", rightParams: { period: 20 }, label: "Funding Neutralized" }],
-      1, 1.5, 5.0, false, 50
-    )
-  },
-  {
-    id: "strat-092",
-    name: "Arithmetic Equal-Distance Grid Bot",
-    category: "Arbitrage & Grid",
-    symbol: "BNB/USDT",
-    timeframe: "15m",
-    description: "Grid bot with fixed $15 intervals across a $100 price corridor.",
+  }),
+  define("strat-088", "Volatility-Sized EMA Breakout", "Risk-Managed", "BTC/USDT", "1h", "Risks 1% of the account on a 20/50 EMA cross, with a stop two ATRs away.", {
+    entry: [[{ type: 'EMA', parameters: { period: 20 } }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 50 } }]],
+    exit: [[{ type: 'EMA', parameters: { period: 20 } }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 50 } }]],
+    risk: { stopLossAtrMultiple: 2 },
+    riskSizedPct: 1,
+  }),
+  define("strat-089", "1% Risk Trend with 3R Target", "Risk-Managed", "SOL/USDT", "1h", "Risks 1% of the account per trade and targets three times that risk.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 25 } }], [{ type: 'PRICE' }, 'GREATER_THAN', { type: 'EMA', parameters: { period: 200 } }]],
+    exit: [],
+    risk: { stopLossAtrMultiple: 2, takeProfitRMultiple: 3 },
+    riskSizedPct: 1,
+  }),
+  define("strat-090", "ATR Chandelier Exit Strategy", "Risk-Managed", "BTC/USDT", "1h", "Buys a cross above the 21 EMA and leaves below the 22-candle Chandelier line.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 21 } }], [{ type: 'PRICE' }, 'GREATER_THAN', { type: 'CHANDELIER_LONG' }]],
+    exit: [[{ type: 'PRICE' }, 'LESS_THAN', { type: 'CHANDELIER_LONG' }]],
+    risk: { stopLossAtrMultiple: 3 },
+  }),
+  define("strat-091", "Supertrend Long and Short (4h)", "Risk-Managed", "ETH/USDT", "4h", "Follows 4h Supertrend(20, 4) in both directions, risking 1.5% of the account per trade.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'SUPERTREND', parameters: { period: 20, multiplier: 4 } }]],
+    exit: [[{ type: 'PRICE' }, 'LESS_THAN', { type: 'SUPERTREND', parameters: { period: 20, multiplier: 4 } }]],
+    risk: { stopLossAtrMultiple: 3, riskPerTradePct: 1.5 },
+    opposite: { entry: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'SUPERTREND', parameters: { period: 20, multiplier: 4 } }]], exit: [[{ type: 'PRICE' }, 'GREATER_THAN', { type: 'SUPERTREND', parameters: { period: 20, multiplier: 4 } }]] },
+    allocation: 100,
+  }),
+  define("strat-092", "Low-ADX Range Trader (BNB)", "Risk-Managed", "BNB/USDT", "15m", "Buys a close back inside the lower band while ADX is below 20. One position at a time.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'BOLLINGER_LOWER', parameters: { period: 20, multiplier: 2 } }], [{ type: 'ADX', parameters: { period: 14 } }, 'LESS_THAN', 20]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'BOLLINGER_MIDDLE', parameters: { period: 20, multiplier: 2 } }]],
+    risk: { stopLossPercentage: 4.5, takeProfitPercentage: 9 },
     leverage: 2,
-    stopLoss: 4.5,
-    takeProfit: 9.0,
-    strategyDSL: makeDsl(
-      "Arithmetic Grid Scalper", "BNB/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_LOWER", label: "Equal Interval Buy" }],
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "BOLLINGER_MIDDLE", label: "Equal Interval Sell" }],
-      2, 4.5, 9.0, false, 35
-    )
-  },
-  {
-    id: "strat-093",
-    name: "Pyramiding Trend Scaler (3-Stage Entry)",
-    category: "Arbitrage & Grid",
-    symbol: "BTC/USDT",
-    timeframe: "4h",
-    description: "Opens 20% initial position, scaling in additional 20% only as trade moves into profit.",
-    leverage: 5,
-    stopLoss: 2.8,
-    takeProfit: 9.0,
-    strategyDSL: makeDsl(
-      "Pyramiding Trend Scaler", "BTC/USDT", "4h",
-      [{ left: "EMA", leftParams: { period: 20 }, comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 50 }, label: "Base Tier Entry" }],
-      [{ left: "EMA", leftParams: { period: 20 }, comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 50 }, label: "Pyramid Close" }],
-      5, 2.8, 9.0, false, 20
-    )
-  },
-  {
-    id: "strat-094",
-    name: "Capped Martingale Recovery (3 Steps Max)",
-    category: "Arbitrage & Grid",
-    symbol: "SOL/USDT",
-    timeframe: "15m",
-    description: "Conservative DCA with strictly enforced 3-step cap preventing account blow-up.",
-    leverage: 3,
-    stopLoss: 4.0,
-    takeProfit: 7.0,
-    strategyDSL: makeDsl(
-      "Capped DCA Recovery", "SOL/USDT", "15m",
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: 28, label: "DCA Stage 1 Fill" }],
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 60, label: "DCA Average Exit" }],
-      3, 4.0, 7.0, false, 25
-    )
-  },
-  {
-    id: "strat-095",
-    name: "Fixed Fractional Risk-Parity Scalper",
-    category: "Arbitrage & Grid",
-    symbol: "ETH/USDT",
-    timeframe: "15m",
-    description: "Risks exactly 1.0% of total portfolio equity on every trade regardless of market stop.",
-    leverage: 5,
-    stopLoss: 2.5,
-    takeProfit: 6.5,
-    strategyDSL: makeDsl(
-      "Fixed Fractional Risk Parity", "ETH/USDT", "15m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 20 }, label: "1% Risk Allocated" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 20 }, label: "Target or SL Hit" }],
-      5, 2.5, 6.5, false, 30
-    )
-  },
-  {
-    id: "strat-096",
-    name: "Maximum Drawdown Circuit Breaker Long",
-    category: "Arbitrage & Grid",
-    symbol: "BTC/USDT",
-    timeframe: "1h",
-    description: "Automated risk circuit breaker that halts trading for 48h if 5% drawdown is breached.",
-    leverage: 4,
-    stopLoss: 2.5,
-    takeProfit: 7.0,
-    strategyDSL: makeDsl(
-      "Circuit Breaker Protected Long", "BTC/USDT", "1h",
-      [{ left: "EMA", leftParams: { period: 50 }, comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 100 }, label: "Breaker Armed Entry" }],
-      [{ left: "EMA", leftParams: { period: 50 }, comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 100 }, label: "Breaker Protected Exit" }],
-      4, 2.5, 7.0
-    )
-  },
-  {
-    id: "strat-097",
-    name: "Time-Decay Momentum Scalper (120 min max)",
-    category: "Arbitrage & Grid",
-    symbol: "SOL/USDT",
-    timeframe: "5m",
-    description: "Forces market exit after 120 minutes if profit target is not achieved to prevent stagnation.",
+  }),
+  define("strat-093", "Trend with Three Scale-Out Targets", "Risk-Managed", "BTC/USDT", "4h", "Buys a 20/50 EMA cross and sells in three parts, moving the stop to break-even after the first.", {
+    entry: [[{ type: 'EMA', parameters: { period: 20 } }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 50 } }]],
+    exit: [[{ type: 'EMA', parameters: { period: 20 } }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 50 } }]],
+    risk: { stopLossPercentage: 3, takeProfitLadder: [{ targetPercentage: 4, allocationPercentage: 40, moveToBreakEven: true }, { targetPercentage: 8, allocationPercentage: 30 }, { targetPercentage: 14, allocationPercentage: 30 }] },
+  }),
+  define("strat-094", "RSI Rebound with a Three-Loss Limit", "Risk-Managed", "SOL/USDT", "15m", "Buys an RSI recovery above 28 and stops trading after three losses in a row.", {
+    entry: [[{ type: 'RSI', parameters: { period: 14 } }, 'CROSSES_ABOVE', 28]],
+    exit: [[{ type: 'RSI', parameters: { period: 14 } }, 'GREATER_THAN', 60]],
+    risk: { stopLossPercentage: 2.5, takeProfitPercentage: 5, maxConsecutiveLosses: 3 },
+  }),
+  define("strat-095", "Fixed 1% Risk EMA Scalper", "Risk-Managed", "ETH/USDT", "15m", "Risks 1% of the account on each cross above the 20 EMA.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 20 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 20 } }]],
+    risk: { stopLossAtrMultiple: 1.5, takeProfitRMultiple: 2 },
+    riskSizedPct: 1,
+  }),
+  define("strat-096", "Trend with Drawdown Circuit Breakers", "Risk-Managed", "BTC/USDT", "1h", "Buys a 50/100 EMA cross, pauses after a 3% daily loss and stops for good after 10%.", {
+    entry: [[{ type: 'EMA', parameters: { period: 50 } }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 100 } }]],
+    exit: [[{ type: 'EMA', parameters: { period: 50 } }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 100 } }]],
+    risk: { stopLossPercentage: 3, takeProfitPercentage: 8, maxDailyDrawdownPct: 3, maxPortfolioLossPct: 10 },
+  }),
+  define("strat-097", "Timed Momentum Scalper (120 min max)", "Risk-Managed", "SOL/USDT", "5m", "Buys a cross above the 12 EMA and leaves after two hours at the latest.", {
+    entry: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 12 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 12 } }], [{ type: 'TIME_SINCE_ENTRY' }, 'GREATER_THAN_OR_EQUAL', 7200]],
+    risk: { stopLossPercentage: 1.8, takeProfitPercentage: 4.5 },
     leverage: 10,
-    stopLoss: 1.8,
-    takeProfit: 4.5,
-    strategyDSL: makeDsl(
-      "Time-Decay Momentum Taker", "SOL/USDT", "5m",
-      [{ left: "PRICE", comp: "CROSSES_ABOVE", right: "EMA", rightParams: { period: 12 }, label: "Fast Velocity Taker" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 12 }, label: "Time Expired / Exit" }],
-      10, 1.8, 4.5
-    )
-  },
-  {
-    id: "strat-098",
-    name: "Statistical Cointegration Pairs Trader",
-    category: "Arbitrage & Grid",
-    symbol: "ETH/USDT",
-    timeframe: "1h",
-    description: "Trades the spread between ETH and BTC when the z-score of the spread exceeds 2.2.",
+  }),
+  define("strat-098", "Z-Score Mean Reversion", "Risk-Managed", "ETH/USDT", "1h", "Buys when price recovers from two standard deviations below its 50-candle average.", {
+    entry: [[{ type: 'ZSCORE', parameters: { period: 50 } }, 'CROSSES_ABOVE', -2]],
+    exit: [[{ type: 'ZSCORE', parameters: { period: 50 } }, 'GREATER_THAN_OR_EQUAL', 0]],
+    risk: { stopLossPercentage: 3, takeProfitPercentage: 6.5 },
     leverage: 4,
-    stopLoss: 3.0,
-    takeProfit: 6.5,
-    strategyDSL: makeDsl(
-      "Cointegration Pairs Trader", "ETH/USDT", "1h",
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "CROSSES_ABOVE", right: 30, label: "Z-Score Spread Bottom" }],
-      [{ left: "RSI", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 65, label: "Z-Score Spread Mean" }],
-      4, 3.0, 6.5, false, 40
-    )
-  },
-  {
-    id: "strat-099",
-    name: "Beta-Hedged Crypto Basket Portfolio",
-    category: "Arbitrage & Grid",
-    symbol: "AVAX/USDT",
-    timeframe: "4h",
-    description: "Longs high-alpha L1s while shorting index beta to achieve market-neutral alpha.",
-    leverage: 3,
-    stopLoss: 3.5,
-    takeProfit: 9.0,
-    strategyDSL: makeDsl(
-      "Beta-Hedged Basket Alpha", "AVAX/USDT", "4h",
-      [{ left: "PRICE", comp: "GREATER_THAN", right: "SMA", rightParams: { period: 50 }, label: "Alpha Outperformance" }],
-      [{ left: "PRICE", comp: "LESS_THAN", right: "SMA", rightParams: { period: 50 }, label: "Beta Hedge Rebalance" }],
-      3, 3.5, 9.0, false, 45
-    )
-  },
-  {
-    id: "strat-100",
-    name: "Synthetic Straddle Volatility Harvester",
-    category: "Arbitrage & Grid",
-    symbol: "BTC/USDT",
-    timeframe: "15m",
-    description: "Bi-directional breakout structure profiting from massive volatility events regardless of direction.",
-    leverage: 6,
-    stopLoss: 2.5,
-    takeProfit: 7.5,
-    strategyDSL: makeDsl(
-      "Synthetic Straddle Harvester", "BTC/USDT", "15m",
-      [{ left: "ATR", leftParams: { period: 14 }, comp: "GREATER_THAN", right: 1.8, label: "Implied Volatility Ignition" }],
-      [{ left: "PRICE", comp: "CROSSES_BELOW", right: "EMA", rightParams: { period: 20 }, label: "Volatility Cool-off Exit" }],
-      6, 2.5, 7.5, false, 40
-    )
-  }
+  }),
+  define("strat-099", "Ichimoku Cloud Trend", "Risk-Managed", "AVAX/USDT", "4h", "Buys a Tenkan/Kijun cross above the cloud and leaves below the Kijun.", {
+    entry: [[{ type: 'ICHIMOKU_TENKAN' }, 'CROSSES_ABOVE', { type: 'ICHIMOKU_KIJUN' }], [{ type: 'PRICE' }, 'GREATER_THAN', { type: 'ICHIMOKU_SENKOU_A' }], [{ type: 'PRICE' }, 'GREATER_THAN', { type: 'ICHIMOKU_SENKOU_B' }]],
+    exit: [[{ type: 'PRICE' }, 'LESS_THAN', { type: 'ICHIMOKU_KIJUN' }]],
+    risk: { stopLossAtrMultiple: 2 },
+    allocation: 100,
+  }),
+  define("strat-100", "Two-Sided Volatility Breakout", "Risk-Managed", "BTC/USDT", "15m", "Trades a 20-candle breakout in either direction when ATR is in the top 40% of its range.", {
+    entry: [[{ type: 'ATR_PERCENTILE', parameters: { period: 14, lookback: 100 } }, 'GREATER_THAN', 60], [{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'DONCHIAN_HIGH', parameters: { period: 20 } }]],
+    exit: [[{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'EMA', parameters: { period: 20 } }]],
+    risk: { stopLossAtrMultiple: 2, riskPerTradePct: 1 },
+    opposite: { entry: [[{ type: 'ATR_PERCENTILE', parameters: { period: 14, lookback: 100 } }, 'GREATER_THAN', 60], [{ type: 'PRICE' }, 'CROSSES_BELOW', { type: 'DONCHIAN_LOW', parameters: { period: 20 } }]], exit: [[{ type: 'PRICE' }, 'CROSSES_ABOVE', { type: 'EMA', parameters: { period: 20 } }]] },
+    allocation: 100,
+  })
 ]
 
 // Concatenate to exactly 100 strategies
@@ -1867,5 +1032,5 @@ export const HUNDRED_QUANT_STRATEGIES: BenchmarkStrategyItem[] = [
   ...BREAKOUT_STRATEGIES,
   ...ORDER_FLOW_STRATEGIES,
   ...MULTI_TIMEFRAME_STRATEGIES,
-  ...ARBITRAGE_GRID_STRATEGIES
+  ...RISK_MANAGED_STRATEGIES
 ]

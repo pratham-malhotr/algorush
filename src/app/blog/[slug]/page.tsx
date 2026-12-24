@@ -140,13 +140,13 @@ export default function BlogPostReaderPage() {
           {/* Author Card */}
           <div className="flex items-center gap-4 pt-4 border-t border-bg-border">
             <img
-              src={post.authorAvatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=200"}
+              src={post.authorAvatar || "/brand/algotext-mark.svg"}
               alt={post.author}
               className="h-12 w-12 rounded-full object-cover border border-bg-border shadow-sm"
             />
             <div>
               <div className="text-sm font-bold text-text-primary">{post.author}</div>
-              <div className="text-xs text-text-tertiary">{post.authorRole} • AlgoText Research</div>
+              <div className="text-xs text-text-tertiary">{post.authorRole}</div>
             </div>
           </div>
         </div>

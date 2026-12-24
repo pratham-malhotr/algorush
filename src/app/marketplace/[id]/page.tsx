@@ -12,28 +12,25 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { normalizeStrategyDSL } from '@/lib/parser/strategyNormalizer';
-import { runLocalBacktest, generateMockData, BacktestResult } from '@/lib/backtester/engine';
+import { historySummary, loadHistoricalMarket, simulateHistoricalMarket, type HistoricalBacktest } from '@/lib/builder/backtestHistory';
 
-export default function StrategyDetailsPage({ params }: { params: { id: string } }) {
+const backtestConfig = { capital: 10_000, days: 90, slippage: 0.05, feeRate: 0.1, benchmark: '' };
+
+export default function StrategyDetailsPage({ params }: { params: Promise<{ id: string }> }) {
   const router = useRouter();
   const { getStrategy, getCreator } = useMarketplaceStore();
   const { loadStrategyIntoCanvas } = useBuilderStore();
   
-  const strategy = getStrategy(params.id);
+  const strategy = getStrategy(React.use(params).id);
   const creator = strategy ? getCreator(strategy.creatorId) : undefined;
 
   const [cloning, setCloning] = React.useState(false);
   const [isRunningBacktest, setIsRunningBacktest] = React.useState(false);
-  const [backtestResult, setBacktestResult] = React.useState<BacktestResult | null>(null);
+  const [backtestResult, setBacktestResult] = React.useState<HistoricalBacktest | null>(null);
 
-  // Normalize community strategy DSL to ensure standard schema compliance
-  const normalizedDSL = React.useMemo(() => {
-    if (!strategy) return null;
-    return normalizeStrategyDSL(strategy.strategyDSL);
-  }, [strategy]);
+  const definition = strategy?.strategyDSL;
 
-  if (!strategy || !creator || !normalizedDSL) {
+  if (!strategy || !creator || !definition) {
     return <div className="p-12 text-center text-text-secondary">Strategy not found.</div>;
   }
 
@@ -49,18 +46,22 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
     }
 
     // Load full DAG topology with working execution box onto builder canvas
-    loadStrategyIntoCanvas(normalizedDSL);
+    loadStrategyIntoCanvas(definition);
     router.push('/builder');
   };
 
   const handleRunBacktest = async () => {
     setIsRunningBacktest(true);
-    await new Promise(r => setTimeout(r, 400));
-    const mockCandles = generateMockData(90);
-    const result = runLocalBacktest(normalizedDSL, mockCandles);
-    setBacktestResult(result);
-    setIsRunningBacktest(false);
-    toast.success(`90-day backtest simulation completed for '${strategy.name}'`);
+    try {
+      const loaded = await loadHistoricalMarket(definition, backtestConfig, AbortSignal.timeout(30_000));
+      setBacktestResult(simulateHistoricalMarket(definition, backtestConfig, loaded));
+      toast.success(`90-day backtest completed for '${strategy.name}'`);
+    } catch (error) {
+      setBacktestResult(null);
+      toast.error(error instanceof Error ? error.message : 'The backtest could not be completed.');
+    } finally {
+      setIsRunningBacktest(false);
+    }
   };
 
   return (
@@ -72,7 +73,7 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
         </Link>
         <div className="flex items-center gap-2">
           <Badge className="bg-emerald-500/10 text-emerald-400 border-emerald-500/30 text-xs">
-            Community Verified Model
+            Example Strategy
           </Badge>
         </div>
       </header>
@@ -88,7 +89,7 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
                   {strategy.category}
                 </Badge>
                 <Badge className="bg-bg-elevated text-text-secondary border-bg-border font-mono">
-                  {normalizedDSL.timeframe} • {normalizedDSL.instruments[0]?.symbol || 'BTC/USDT'}
+                  {definition.timeframe} • {definition.instruments[0]?.symbol || 'BTC/USDT'}
                 </Badge>
               </div>
               <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight mb-3">{strategy.name}</h1>
@@ -105,7 +106,7 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
                   <span>Performance & Backtest Engine</span>
                 </h3>
                 <p className="text-xs text-text-secondary mt-1">
-                  Community audited metrics & real-time client-side backtest verification.
+                  The figures below are examples. The backtest uses real Binance Spot candles, and past results do not predict future ones.
                 </p>
               </div>
 
@@ -133,7 +134,7 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
             {/* Published Metrics */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6 p-4 rounded-xl bg-bg-base border border-bg-border">
               <div>
-                <div className="text-xs text-text-tertiary">Claimed Return</div>
+                <div className="text-xs text-text-tertiary">Example Return</div>
                 <div className="text-2xl font-mono font-bold text-emerald-400">
                   +{((strategy.metrics.monthlyReturn * strategy.metrics.liveDays) / 30).toFixed(1)}%
                 </div>
@@ -159,29 +160,29 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-emerald-400" />
                     <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                      Independent 90-Day Backtest Verified
+                      {historySummary(backtestResult.history)}
                     </span>
                   </div>
                   <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 text-[10px] font-mono">
-                    AlgoRush Engine v2.4
+                    0.1% fee, 0.05% slippage
                   </Badge>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                   <div>
-                    <div className="text-[11px] text-text-tertiary uppercase">Simulated Return</div>
+                    <div className="text-[11px] text-text-tertiary uppercase">Backtest Return</div>
                     <div className={`text-xl font-mono font-bold ${(backtestResult.metrics.totalReturnRaw ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                       {backtestResult.metrics.totalReturn}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-text-tertiary uppercase">Simulated Sharpe</div>
+                    <div className="text-[11px] text-text-tertiary uppercase">Backtest Sharpe</div>
                     <div className="text-xl font-mono font-bold text-cyan-400">
                       {backtestResult.metrics.sharpeRatio}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-text-tertiary uppercase">Simulated Win Rate</div>
+                    <div className="text-[11px] text-text-tertiary uppercase">Backtest Win Rate</div>
                     <div className="text-xl font-mono font-bold text-blue-400">
                       {backtestResult.metrics.winRate}
                     </div>
@@ -200,7 +201,7 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
             <div className="h-40 rounded-xl bg-bg-base border border-bg-border flex items-center justify-center text-text-tertiary flex-col gap-2 relative overflow-hidden">
               <div className="absolute inset-0 bg-gradient-to-r from-emerald-500/5 via-transparent to-cyan-500/5" />
               <TrendingUp className="h-8 w-8 text-emerald-400/60" />
-              <span className="text-xs font-mono text-text-secondary">Simulated 90-Day Equity Curve Verified Active</span>
+              <span className="text-xs font-mono text-text-secondary">Example 90-Day Equity Curve</span>
             </div>
           </div>
 
@@ -212,17 +213,17 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
             </h3>
 
             <div className="flex flex-wrap gap-2 mb-6">
-              {normalizedDSL.instruments.map((i) => (
+              {definition.instruments.map((i) => (
                 <Badge key={i.symbol} className="bg-bg-elevated border-bg-border text-xs font-mono font-bold">
                   {i.symbol} ({i.assetClass})
                 </Badge>
               ))}
               <Badge className="bg-blue-500/10 text-blue-400 border-blue-500/20 text-xs font-bold">
-                Action: {normalizedDSL.action?.type || 'BUY'} {normalizedDSL.action?.quantityValue || 50}%
+                Action: {definition.action?.type || 'BUY'} {definition.action?.quantityValue || 50}%
               </Badge>
-              {normalizedDSL.action?.leverage && normalizedDSL.action.leverage > 1 && (
+              {definition.action?.leverage && definition.action.leverage > 1 && (
                 <Badge className="bg-amber-500/10 text-amber-400 border-amber-500/20 text-xs font-bold">
-                  {normalizedDSL.action.leverage}x Leverage
+                  {definition.action.leverage}x Leverage
                 </Badge>
               )}
             </div>
@@ -232,8 +233,8 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
                 <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
                 <div>
                   <span className="font-semibold text-text-primary">Entry Logic: </span>
-                  {normalizedDSL.entryConditions?.length ? (
-                    normalizedDSL.entryConditions.map((c, idx) => (
+                  {definition.entryConditions?.length ? (
+                    definition.entryConditions.map((c, idx) => (
                       <span key={idx} className="font-mono text-xs bg-bg-elevated px-2 py-0.5 rounded border border-bg-border mr-1.5 inline-block my-0.5">
                         {(c as any).label || `${c.left?.type || 'PRICE'} ${c.comparator} ${typeof c.right === 'object' ? (c.right as any)?.type : c.right}`}
                       </span>
@@ -244,12 +245,12 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
                 </div>
               </div>
 
-              {normalizedDSL.exitConditions?.length ? (
+              {definition.exitConditions?.length ? (
                 <div className="flex items-start gap-2.5">
                   <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
                   <div>
                     <span className="font-semibold text-text-primary">Exit Logic: </span>
-                    {normalizedDSL.exitConditions.map((c, idx) => (
+                    {definition.exitConditions.map((c, idx) => (
                       <span key={idx} className="font-mono text-xs bg-bg-elevated px-2 py-0.5 rounded border border-bg-border mr-1.5 inline-block my-0.5">
                         {(c as any).label || `${c.left?.type || 'PRICE'} ${c.comparator} ${typeof c.right === 'object' ? (c.right as any)?.type : c.right}`}
                       </span>
@@ -264,7 +265,7 @@ export default function StrategyDetailsPage({ params }: { params: { id: string }
                 <div>
                   <span className="font-semibold text-text-primary">Risk Parameters: </span>
                   <span className="font-mono text-xs text-text-primary">
-                    Stop Loss: {normalizedDSL.riskParameters?.stopLossPercentage || 2.5}% • Take Profit: {normalizedDSL.riskParameters?.takeProfitPercentage || 6.0}%
+                    Stop Loss: {definition.riskParameters?.stopLossPercentage || 2.5}% • Take Profit: {definition.riskParameters?.takeProfitPercentage || 6.0}%
                   </span>
                 </div>
               </div>

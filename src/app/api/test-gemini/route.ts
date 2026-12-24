@@ -1,24 +1,19 @@
-import { NextResponse } from 'next/server';
-import { testGeminiApiKey } from '@/lib/parser/gemini';
+import { z } from 'zod'
+import { testGeminiApiKey } from '@/lib/parser/gemini'
+import { readJson } from '@/lib/server/body'
+import { limited, limits } from '@/lib/server/rateLimit'
 
-export async function POST(req: Request) {
+const input = z.object({ apiKey: z.string().trim().min(1).max(300), model: z.string().max(100).default('gemini-2.5-flash') })
+
+/** Checks a key the caller supplies. The server's own key is never used here. */
+export async function POST(request: Request) {
+  const denied = await limited(request, limits.credentials)
+  if (denied) return denied
+  const parsed = input.safeParse(await readJson(request))
+  if (!parsed.success) return Response.json({ valid: false, error: 'Gemini API key is required' }, { status: 400 })
   try {
-    const body = await req.json();
-    const { apiKey, model = 'gemini-2.5-flash' } = body;
-
-    if (!apiKey || typeof apiKey !== 'string' || apiKey.trim().length === 0) {
-      return NextResponse.json(
-        { valid: false, error: 'API key is required' },
-        { status: 400 }
-      );
-    }
-
-    const result = await testGeminiApiKey(apiKey.trim(), model);
-    return NextResponse.json(result);
-  } catch (error: any) {
-    return NextResponse.json(
-      { valid: false, error: error?.message || 'Server error verifying Gemini API key' },
-      { status: 500 }
-    );
+    return Response.json(await testGeminiApiKey(parsed.data.apiKey, parsed.data.model))
+  } catch {
+    return Response.json({ valid: false, error: 'The Gemini key could not be verified.' }, { status: 502 })
   }
 }

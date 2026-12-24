@@ -9,11 +9,10 @@ import { toast } from "sonner"
 import { MERCHANT_BTC_ADDRESS } from "@/lib/payments/btc"
 
 const faqs = [
-  { question: "Can I pay using Bitcoin?", answer: "Yes! We accept direct on-chain Bitcoin (BTC) payments. Your transaction will be verified on the Bitcoin network and your account will be upgraded instantly upon confirmation." },
-  { question: "Can I cancel my subscription?", answer: "Yes, you can cancel your subscription at any time. Your access will remain active until the end of your current billing period." },
-  { question: "What is included in the free trial?", answer: "The 14-day free trial gives you full access to all Pro features. You can build, backtest, and run live strategies to see the value before paying." },
-  { question: "How does premium execution routing work?", answer: "Premium routing reduces latency by connecting directly to exchange APIs through our dedicated institutional-grade servers, ensuring faster trade execution." },
-  { question: "Can I upgrade or downgrade later?", answer: "Absolutely. You can change your plan at any time. Prorated charges or credits will be automatically applied to your account." },
+  { question: "What can I use today?", answer: "Everything that exists today is free: the builder, backtests, the optimizer, paper trading and Binance Spot Testnet trading." },
+  { question: "When do the paid plans open?", answer: "Together with live trading. It is not available yet, so nothing is for sale. The prices and features shown are planned and may change." },
+  { question: "Can I pay using Bitcoin?", answer: "Not yet. Please do not send funds. Any address that asks you to pay for AlgoText today is not ours." },
+  { question: "Does AlgoText take a share of my trades?", answer: "No. There are no volume charges and no share of profits. Exchanges charge their own trading fees." },
 ]
 
 const Tooltip = ({ text, children }: { text: string, children: React.ReactNode }) => (
@@ -37,20 +36,21 @@ export default function PricingPage() {
   const [copiedAmount, setCopiedAmount] = React.useState(false)
   const [verifying, setVerifying] = React.useState(false)
   const [txHash, setTxHash] = React.useState('')
-  const [btcPrice, setBtcPrice] = React.useState(67500)
+  const [btcPrice, setBtcPrice] = React.useState<number | null>(null)
   const [orderExpiry, setOrderExpiry] = React.useState(900) // 15 mins in seconds
 
-  // Fetch live BTC price
   React.useEffect(() => {
-    fetch('/api/prices?symbols=BTC/USDT')
-      .then(res => res.json())
-      .then(data => {
-        if (data.prices && data.prices['BTC/USDT']) {
-          setBtcPrice(data.prices['BTC/USDT'])
-        }
+    if (!checkoutPlan) return
+    const controller = new AbortController()
+    fetch('/api/paper-market?symbol=BTC%2FUSDT', { signal: controller.signal, cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) return
+        const { trade } = await response.json()
+        if (!controller.signal.aborted && Number.isFinite(trade?.price) && trade.price > 0) setBtcPrice(trade.price)
       })
       .catch(() => {})
-  }, [])
+    return () => controller.abort()
+  }, [checkoutPlan])
 
   // Expiration countdown
   React.useEffect(() => {
@@ -65,9 +65,25 @@ export default function PricingPage() {
     ? (isAnnual ? 540 : 59) 
     : (isAnnual ? 1428 : 149)
 
-  const btcAmount = +(planPriceUSD / btcPrice).toFixed(6)
+  const btcAmount = btcPrice && orderExpiry > 0 ? +(planPriceUSD / btcPrice).toFixed(8) : null
   const bip21Uri = `bitcoin:${MERCHANT_BTC_ADDRESS}?amount=${btcAmount}&label=AlgoText%20VIP`
   const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(bip21Uri)}&margin=8`
+
+  // The payment address appears only after the server confirms it can take and verify a payment.
+  const startCheckout = async (plan: 'PRO' | 'ELITE') => {
+    try {
+      const response = await fetch('/api/payments/create', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan, billingCycle: isAnnual ? 'annual' : 'monthly' }), signal: AbortSignal.timeout(15_000),
+      })
+      const data = await response.json()
+      if (!response.ok || data.success !== true) throw new Error(data.error)
+      setOrderExpiry(900)
+      setCheckoutPlan(plan)
+    } catch (error) {
+      toast.error((error instanceof Error && error.message) || 'Payments are unavailable. Do not send funds.')
+    }
+  }
 
   const handleCopyAddress = () => {
     navigator.clipboard.writeText(MERCHANT_BTC_ADDRESS)
@@ -77,6 +93,7 @@ export default function PricingPage() {
   }
 
   const handleCopyAmount = () => {
+    if (btcAmount === null) return
     navigator.clipboard.writeText(btcAmount.toString())
     setCopiedAmount(true)
     toast.success(`Copied ${btcAmount} BTC to clipboard!`)
@@ -84,6 +101,7 @@ export default function PricingPage() {
   }
 
   const handleVerify = async () => {
+    if (btcAmount === null) { toast.error('A current BTC quote is required.'); return }
     setVerifying(true)
     try {
       const orderId = `INV-BTC-${Date.now().toString(36).toUpperCase()}`
@@ -128,7 +146,7 @@ export default function PricingPage() {
             initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-accent-blue/10 border border-accent-blue/20 text-accent-blue text-xs font-bold uppercase tracking-widest mb-8"
           >
-            <Shield className="h-4 w-4" /> Trusted by 1,500+ Traders
+            <Shield className="h-4 w-4" /> Read-Only Exchange Access
           </motion.div>
           <motion.h1 
             initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
@@ -141,7 +159,7 @@ export default function PricingPage() {
             initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}
             className="mx-auto max-w-[650px] text-lg md:text-xl text-text-secondary leading-relaxed font-medium"
           >
-            Automate your success without emotion. Choose a predictable flat-rate plan and unlock institutional-grade AI trading capabilities. Pay via Bitcoin.
+            Everything available today is free. Paid plans open together with live trading.
           </motion.p>
         </div>
 
@@ -198,11 +216,11 @@ export default function PricingPage() {
 
               <div className="space-y-4 mb-8">
                 {[
-                  "1 Active Paper Bot",
-                  "NLP Strategy Compiler",
-                  "10 Backtest Runs / day",
-                  "Standard Webhook Execution",
-                  "Community Discord Support"
+                  "Text to strategy",
+                  "Backtests on real candles",
+                  "Optimizer with an unseen-data check",
+                  "20 running paper strategies",
+                  "5 round-the-clock testnet strategies"
                 ].map(feature => (
                   <div key={feature} className="flex items-center gap-3 text-sm text-text-secondary">
                     <Check className="h-4 w-4 text-accent-blue shrink-0" />
@@ -226,7 +244,7 @@ export default function PricingPage() {
             className="relative bg-bg-surface border-2 border-accent-blue rounded-[2.5rem] p-8 flex flex-col justify-between shadow-[0_0_50px_rgba(59,130,246,0.15)] md:-translate-y-4"
           >
             <div className="absolute -top-4 left-1/2 -translate-x-1/2 bg-gradient-to-r from-blue-500 to-cyan-500 text-white text-[11px] font-extrabold uppercase tracking-widest px-4 py-1.5 rounded-full shadow-lg flex items-center gap-1.5">
-              <Star className="h-3 w-3 fill-white" /> Most Popular
+              <Star className="h-3 w-3 fill-white" /> Planned
             </div>
 
             <div>
@@ -234,7 +252,7 @@ export default function PricingPage() {
                 <Zap className="h-4 w-4" /> Professional
               </div>
               <h3 className="text-2xl font-bold text-text-primary mb-2">Live Quant Pro</h3>
-              <p className="text-text-secondary text-sm mb-6">Automate real capital across Binance, OKX, & 60+ exchanges.</p>
+              <p className="text-text-secondary text-sm mb-6">For live trading, once it opens.</p>
               <div className="flex items-baseline gap-1 mb-8">
                 <span className="text-5xl font-extrabold text-text-primary tracking-tight">
                   {isAnnual ? "$45" : "$59"}
@@ -247,13 +265,11 @@ export default function PricingPage() {
 
               <div className="space-y-4 mb-8">
                 {[
-                  "10 Active Live Bots",
-                  "Institutional-Grade Low Latency",
-                  "Unlimited Multi-Year Backtests",
-                  "Binance / OKX / LBank REST & WebSockets",
-                  "Sub-Second Order Routing",
-                  "Custom DSL Webhook Triggers",
-                  "Priority Email & Telegram Support"
+                  "Planned: live spot trading",
+                  "Planned: 10 live strategies",
+                  "Planned: trade alerts",
+                  "Planned: email support",
+                  "Everything in Starter"
                 ].map(feature => (
                   <div key={feature} className="flex items-center gap-3 text-sm text-text-primary font-medium">
                     <Check className="h-4 w-4 text-accent-green shrink-0" />
@@ -264,11 +280,11 @@ export default function PricingPage() {
             </div>
 
             <button 
-              onClick={() => setCheckoutPlan('PRO')}
+              onClick={() => void startCheckout('PRO')}
               className="w-full py-4 rounded-2xl font-bold bg-accent-blue hover:bg-blue-600 text-white shadow-lg shadow-accent-blue/30 transition-all duration-300 flex items-center justify-center gap-2"
             >
               <Bitcoin className="h-4 w-4" />
-              Pay with Bitcoin (PRO)
+              Coming Soon
             </button>
           </motion.div>
 
@@ -282,7 +298,7 @@ export default function PricingPage() {
                 <Crown className="h-4 w-4 text-yellow-500" /> Institutional
               </div>
               <h3 className="text-2xl font-bold text-text-primary mb-2">Elite Fund</h3>
-              <p className="text-text-secondary text-sm mb-6">Dedicated co-located execution & bespoke algorithmic pipelines.</p>
+              <p className="text-text-secondary text-sm mb-6">For teams, once live trading opens.</p>
               <div className="flex items-baseline gap-1 mb-8">
                 <span className="text-5xl font-extrabold text-text-primary tracking-tight">
                   {isAnnual ? "$119" : "$149"}
@@ -295,13 +311,11 @@ export default function PricingPage() {
 
               <div className="space-y-4 mb-8">
                 {[
-                  "Unlimited Live Bots",
-                  "Co-Located Dedicated Servers (<5ms)",
-                  "Custom Python Strategy Engine",
-                  "Multi-Exchange Cross Arbitrage",
-                  "Dedicated Quant Engineer",
-                  "Private Slack / Telegram Channel",
-                  "SLA 99.99% Uptime Guarantee"
+                  "Planned: unlimited live strategies",
+                  "Planned: public API",
+                  "Planned: team accounts",
+                  "Planned: priority support",
+                  "Everything in Pro"
                 ].map(feature => (
                   <div key={feature} className="flex items-center gap-3 text-sm text-text-secondary">
                     <Check className="h-4 w-4 text-accent-blue shrink-0" />
@@ -312,11 +326,11 @@ export default function PricingPage() {
             </div>
 
             <button 
-              onClick={() => setCheckoutPlan('ELITE')}
+              onClick={() => void startCheckout('ELITE')}
               className="w-full py-4 rounded-2xl font-bold border border-bg-border bg-bg-elevated hover:bg-bg-border/50 text-text-primary transition-all duration-300 flex items-center justify-center gap-2"
             >
               <Bitcoin className="h-4 w-4" />
-              Pay with Bitcoin (Elite)
+              Coming Soon
             </button>
           </motion.div>
 
@@ -345,7 +359,7 @@ export default function PricingPage() {
               initial={{ opacity: 0, backdropFilter: "blur(0px)" }} 
               animate={{ opacity: 1, backdropFilter: "blur(8px)" }} 
               exit={{ opacity: 0, backdropFilter: "blur(0px)" }} 
-              onClick={() => setCheckoutPlan(null)}
+              onClick={() => { setBtcPrice(null); setCheckoutPlan(null) }}
               className="absolute inset-0 bg-black/75"
             />
             
@@ -380,10 +394,10 @@ export default function PricingPage() {
                 <div className="flex items-center gap-3">
                   <div className="text-right">
                     <div className="text-xl font-bold text-text-primary">${planPriceUSD}</div>
-                    <div className="text-xs font-mono text-amber-500 font-bold">{btcAmount} BTC</div>
+                    <div className="text-xs font-mono text-amber-500 font-bold">{btcAmount === null ? 'BTC quote unavailable' : `${btcAmount} BTC`}</div>
                   </div>
                   <button 
-                    onClick={() => setCheckoutPlan(null)} 
+                    onClick={() => { setBtcPrice(null); setCheckoutPlan(null) }}
                     className="h-8 w-8 rounded-full hover:bg-bg-elevated flex items-center justify-center text-text-tertiary hover:text-text-primary transition-colors"
                   >
                     <X className="h-5 w-5" />
@@ -404,11 +418,9 @@ export default function PricingPage() {
 
                   {/* QR Image */}
                   <div className="p-3 bg-white rounded-2xl shadow-xl mb-4 relative group">
-                    <img 
-                      src={qrCodeUrl}
-                      alt="Bitcoin QR Code"
-                      className="w-44 h-44 object-contain"
-                    />
+                    {btcAmount === null
+                      ? <div className="w-44 h-44" aria-label="BTC quote unavailable" />
+                      : <img src={qrCodeUrl} alt="Bitcoin QR Code" className="w-44 h-44 object-contain" />}
                     <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                       <div className="h-9 w-9 rounded-full bg-amber-500 flex items-center justify-center text-white shadow-lg border-2 border-white">
                         <Bitcoin className="h-5 w-5" />
@@ -448,6 +460,7 @@ export default function PricingPage() {
 
                   <button
                     onClick={handleCopyAmount}
+                    disabled={btcAmount === null}
                     className={`py-3 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 border transition-all ${
                       copiedAmount 
                         ? 'bg-accent-green/20 border-accent-green text-accent-green' 
@@ -455,7 +468,7 @@ export default function PricingPage() {
                     }`}
                   >
                     {copiedAmount ? <CheckCircle2 className="h-4 w-4 text-accent-green" /> : <Bitcoin className="h-4 w-4" />}
-                    <span>{copiedAmount ? 'BTC Copied!' : `Copy ${btcAmount} BTC`}</span>
+                    <span>{copiedAmount ? 'BTC Copied!' : btcAmount === null ? 'Quote unavailable' : `Copy ${btcAmount} BTC`}</span>
                   </button>
                 </div>
 
@@ -493,7 +506,7 @@ export default function PricingPage() {
               <div className="p-6 pt-3 bg-bg-surface border-t border-bg-border flex flex-col gap-3">
                 <button 
                   onClick={handleVerify}
-                  disabled={verifying}
+                  disabled={verifying || btcAmount === null}
                   className="w-full py-3.5 rounded-xl font-bold bg-amber-500 hover:bg-amber-600 text-black shadow-lg shadow-amber-500/20 transition-all flex items-center justify-center gap-2 text-sm disabled:opacity-50"
                 >
                   {verifying ? (

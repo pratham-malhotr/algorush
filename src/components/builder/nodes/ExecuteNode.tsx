@@ -6,27 +6,32 @@ import { X, TrendingUp, TrendingDown, ArrowRight, ShieldCheck, Zap, Layers } fro
 import { useBuilderStore } from "@/store/useBuilderStore"
 
 export function ExecuteNode({ id, data, selected }: { id: string; data: any; selected?: boolean }) {
-  const setNodes = useBuilderStore((state) => state.setNodes)
-  const setEdges = useBuilderStore((state) => state.setEdges)
+  const removeNodes = useBuilderStore((state) => state.removeNodes)
 
   const onDelete = (e: React.MouseEvent) => {
     e.stopPropagation()
-    setNodes((nds) => nds.filter((node) => node.id !== id))
-    setEdges((eds) => eds.filter((edge) => edge.source !== id && edge.target !== id))
+    removeNodes([id])
   }
 
   const action = data.dslAction || {}
+  const isTwoSided = useBuilderStore((state) => !!state.strategyDSL?.oppositeSide)
   const isShort = action.type === 'SELL'
   const isClose = action.type === 'CLOSE_POSITION'
 
   const title = isClose ? 'Close Position' : isShort ? 'Short Execution' : 'Long Execution'
   const isBuy = !isShort && !isClose
 
+  const amount = action.quantityValue ?? 10
+  const isPercentage = !action.quantityType || action.quantityType === 'PERCENT_OF_ACCOUNT'
   const qtyStr = action.quantityType === 'FIXED_USD' || action.quantityType === 'USD_VALUE'
-    ? `$${action.quantityValue || 1000}`
+    ? `$${amount}`
     : action.quantityType === 'KELLY_CRITERION'
-    ? `Kelly (${action.quantityValue || 0.5})`
-    : `${action.quantityValue || 10}% Portfolio`
+    ? `Kelly (${amount})`
+    : action.quantityType === 'VOLATILITY_RISK_PCT'
+    ? `${amount}% Risk`
+    : action.quantityType === 'SHARES'
+    ? `${amount} Units`
+    : `${amount}% Portfolio`
 
   const leverageStr = action.leverage && action.leverage > 1 ? `${action.leverage}x Isolated` : '1x Spot'
   const orderType = action.orderType || 'MARKET'
@@ -121,7 +126,7 @@ export function ExecuteNode({ id, data, selected }: { id: string; data: any; sel
           )}
           <div>
             <h4 className="text-[14px] font-bold text-white tracking-tight leading-tight">
-              {isBuy ? `BUY / LONG ${qtyStr}` : isShort ? `SHORT / SELL ${qtyStr}` : 'FLATTEN POSITION'}
+              {isTwoSided && !isClose ? `LONG & SHORT ${qtyStr}` : isBuy ? `BUY / LONG ${qtyStr}` : isShort ? `SHORT / SELL ${qtyStr}` : 'FLATTEN POSITION'}
             </h4>
             <span className="text-[10px] font-mono text-slate-400">
               Leverage: <span className="text-emerald-400 font-bold">{leverageStr}</span>
@@ -135,9 +140,9 @@ export function ExecuteNode({ id, data, selected }: { id: string; data: any; sel
         <div className="flex items-center justify-between text-[9px] font-mono mb-1.5">
           <span className="flex items-center gap-1 text-slate-700 font-bold">
             <Layers className="h-2.5 w-2.5 text-blue-600" />
-            <span>Smart Routing</span>
+            <span>Position size</span>
           </span>
-          <span className="text-emerald-700 font-bold">Maker 0.02% • Taker 0.04%</span>
+          <span className="text-emerald-700 font-bold">{isTwoSided ? 'Both directions' : isShort ? 'Short only' : 'Long only'}</span>
         </div>
 
         {/* Visual Depth Fill Meter */}
@@ -153,12 +158,12 @@ export function ExecuteNode({ id, data, selected }: { id: string; data: any; sel
                   ? 'bg-gradient-to-r from-emerald-500 to-teal-400 shadow-xs' 
                   : 'bg-gradient-to-r from-rose-500 to-amber-500 shadow-xs'
               }`}
-              style={{ width: `${Math.min(100, Math.max(25, action.quantityValue || 50))}%` }}
+              style={{ width: `${isPercentage ? Math.min(100, amount) : 100}%` }}
             />
           </div>
           <div className="flex items-center justify-between text-[8.5px] font-mono text-slate-500 pt-0.5">
-            <span>Slippage: &lt;0.03%</span>
-            <span>Route: Binance USDT-M Direct</span>
+            <span>Filled at the signal close</span>
+            <span>{orderType}{action.limitPriceOffsetPct !== undefined ? ` ${action.limitPriceOffsetPct}% away` : ''}</span>
           </div>
         </div>
       </div>
@@ -167,11 +172,11 @@ export function ExecuteNode({ id, data, selected }: { id: string; data: any; sel
       <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[10px] font-mono">
         <div className="flex items-center gap-1 text-slate-400">
           <Zap className="h-3 w-3 text-amber-400" />
-          <span>Speed: <span className="text-slate-200">1.2ms DMA</span></span>
+          <span>Runs on: <span className="text-slate-200">candle close</span></span>
         </div>
         <span className="text-emerald-400 font-bold flex items-center gap-1">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-          Ready
+          {title}
         </span>
       </div>
 

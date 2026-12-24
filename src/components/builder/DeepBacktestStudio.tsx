@@ -13,7 +13,9 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell, ReferenceLine
 } from "recharts"
 import { toast } from "sonner"
-import { generateMockData, runLocalBacktest, getRealisticAssetPrice } from "@/lib/backtester/engine"
+import { chartPoints, historySummary, testedPeriod } from "@/lib/builder/backtestHistory"
+import { bootstrapTrades, minBootstrapTrades, signedPercent } from "@/lib/builder/monteCarlo"
+import { measureSensitivity, type SensitivityGrid } from "@/lib/optimizer/geneticEngine"
 
 export function DeepBacktestStudio() {
   const {
@@ -22,7 +24,10 @@ export function DeepBacktestStudio() {
     tradingPair,
     timeframe,
     backtestResult,
-    setBacktestResult,
+    backtestHistory,
+    backtestError,
+    isBacktesting,
+    runHistoricalBacktest,
     backtestCapital,
     backtestDays,
     backtestSlippage,
@@ -36,7 +41,6 @@ export function DeepBacktestStudio() {
   } = useBuilderStore()
 
   const [activeTab, setActiveTab] = React.useState<'overview' | 'trades' | 'monthly' | 'montecarlo' | 'sensitivity'>('overview')
-  const [isSimulating, setIsSimulating] = React.useState(false)
   const [simulationLatency, setSimulationLatency] = React.useState<number | null>(null)
 
   // Filter and search state for trades ledger
@@ -53,17 +57,15 @@ export function DeepBacktestStudio() {
   }, [backtestResult, strategyDSL, runCustomBacktest])
 
   const handleRunSimulation = async () => {
-    setIsSimulating(true)
     const t0 = performance.now()
-    await new Promise(r => setTimeout(r, 600))
-    runCustomBacktest()
-    const elapsed = Math.round(performance.now() - t0)
-    setSimulationLatency(elapsed)
-    setIsSimulating(false)
-    toast.success(`Simulation completed across ${backtestDays} days (${elapsed}ms)`)
+    const completed = await runHistoricalBacktest()
+    if (!completed) return // The store has already explained the problem.
+    setSimulationLatency(Math.round(performance.now() - t0))
+    toast.success(`Backtest completed over ${testedPeriod(completed.history)}`)
   }
 
   const result = backtestResult
+  const curve = React.useMemo(() => backtestResult ? chartPoints(backtestResult.equityCurve) : [], [backtestResult])
 
   // CSV Export for Trades
   const handleExportCSV = () => {
@@ -141,27 +143,40 @@ export function DeepBacktestStudio() {
     }
   }, [result?.trades])
 
-  // Mock sensitivity grid: 4 EMA fast x 4 EMA slow variations
-  const sensitivityGrid = React.useMemo(() => {
-    const fastValues = [10, 20, 30, 50]
-    const slowValues = [50, 100, 150, 200]
-    const currentFast = 20
-    const currentSlow = 50
+  const sample = React.useMemo(
+    () => activeTab === 'montecarlo' && result ? bootstrapTrades(result, backtestCapital) : undefined,
+    [activeTab, result, backtestCapital],
+  )
+  const setbacks = React.useMemo(() => {
+    let streak = 0
+    let longestStreak = 0
+    for (const trade of result?.trades ?? []) {
+      streak = trade.netPnl < 0 ? streak + 1 : 0
+      longestStreak = Math.max(longestStreak, streak)
+    }
+    const worst = result?.trades.length ? result.trades.reduce((a, b) => b.netPnl < a.netPnl ? b : a) : undefined
+    const worstMonth = result?.monthlyReturns.length ? result.monthlyReturns.reduce((a, b) => b.pnlPct < a.pnlPct ? b : a) : undefined
+    return { longestStreak, worst, worstMonth }
+  }, [result])
 
-    return slowValues.map(slow => {
-      return {
-        slow,
-        cols: fastValues.map(fast => {
-          // Deterministic synthetic Sharpe based on relationship
-          const dist = Math.abs(fast - currentFast) + Math.abs(slow - currentSlow)
-          const baseSharpe = parseFloat(result?.metrics.sharpeRatio || '1.8')
-          const score = Math.max(0.4, +(baseSharpe - (dist * 0.015) + ((fast * slow) % 7) * 0.05).toFixed(2))
-          const isCurrent = fast === currentFast && slow === currentSlow
-          return { fast, slow, sharpe: score, isCurrent }
-        })
-      }
-    })
-  }, [result?.metrics.sharpeRatio])
+  // Neighbouring parameter values are backtested on the same candles when the tab opens.
+  const [sensitivity, setSensitivity] = React.useState<{ key: string; grid?: SensitivityGrid; error?: string }>()
+  const sensitivityKey = JSON.stringify([strategyDSL, backtestDays, backtestFeeRate, backtestSlippage, backtestCapital])
+  React.useEffect(() => {
+    if (activeTab !== 'sensitivity') return
+    const controller = new AbortController()
+    const strategy = useBuilderStore.getState().strategyDSL
+    if (!strategy) return
+    const config = { capital: backtestCapital, days: backtestDays, feeRate: backtestFeeRate, slippage: backtestSlippage, benchmark: '' }
+    measureSensitivity(strategy, config, controller.signal)
+      .then(grid => setSensitivity({ key: sensitivityKey, grid }))
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setSensitivity({ key: sensitivityKey, error: error instanceof Error ? error.message : 'The parameters could not be tested.' })
+      })
+    return () => controller.abort()
+  }, [activeTab, sensitivityKey, backtestCapital, backtestDays, backtestFeeRate, backtestSlippage])
+  const currentSensitivity = sensitivity?.key === sensitivityKey ? sensitivity : undefined
+  const grid = currentSensitivity?.grid
 
   return (
     <div className="flex h-full w-full flex-col bg-bg-base overflow-hidden">
@@ -184,7 +199,7 @@ export function DeepBacktestStudio() {
               </span>
             </div>
             <p className="text-[10.5px] text-text-tertiary">
-              Deterministic historical simulation engine with tick-level slippage & fee attribution
+              {backtestHistory ? historySummary(backtestHistory) : isBacktesting ? 'Loading closed Binance Spot candles…' : backtestError ?? 'Tests the strategy on closed Binance Spot candles'}
             </p>
           </div>
         </div>
@@ -192,7 +207,7 @@ export function DeepBacktestStudio() {
         <div className="flex items-center gap-2.5">
           {simulationLatency !== null && (
             <span className="text-[10.5px] font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-1 rounded-lg">
-              ⚡ Engine Latency: {simulationLatency}ms
+              ⚡ Last run: {simulationLatency}ms
             </span>
           )}
 
@@ -209,11 +224,11 @@ export function DeepBacktestStudio() {
           {/* Re-run Simulation Button */}
           <button
             onClick={handleRunSimulation}
-            disabled={isSimulating}
+            disabled={isBacktesting}
             className="flex items-center gap-1.5 rounded-xl bg-accent-blue hover:bg-accent-blue/90 text-white px-3.5 py-1.5 text-[11.5px] font-bold shadow-md shadow-accent-blue/25 transition-all cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isSimulating ? 'animate-spin' : ''}`} />
-            <span>{isSimulating ? 'Simulating...' : 'Re-Run Simulation'}</span>
+            <RefreshCw className={`h-3.5 w-3.5 ${isBacktesting ? 'animate-spin' : ''}`} />
+            <span>{isBacktesting ? 'Simulating...' : 'Re-Run Simulation'}</span>
           </button>
 
           {/* Deploy Strategy */}
@@ -287,6 +302,7 @@ export function DeepBacktestStudio() {
               }}
               className="bg-transparent font-mono font-bold text-text-primary outline-none cursor-pointer"
             >
+              <option value={0.1}>Binance Spot (0.1%)</option>
               <option value={0.02}>Maker (0.02%)</option>
               <option value={0.05}>Taker (0.05%)</option>
               <option value={0.015}>VIP Tier (0.015%)</option>
@@ -398,7 +414,7 @@ export function DeepBacktestStudio() {
                   {result.metrics.totalReturn}
                 </span>
                 <span className="text-[10px] font-mono text-text-tertiary">
-                  vs {result.metrics.benchmarkReturn || '+12.4%'} B&H
+                  vs {result.metrics.benchmarkReturn} B&H
                 </span>
               </div>
             </div>
@@ -410,7 +426,7 @@ export function DeepBacktestStudio() {
                   {result.metrics.sharpeRatio}
                 </span>
                 <span className="text-[10px] text-text-tertiary">
-                  Sortino: {result.metrics.sortinoRatio || '2.10'}
+                  Sortino: {result.metrics.sortinoRatio}
                 </span>
               </div>
             </div>
@@ -434,7 +450,7 @@ export function DeepBacktestStudio() {
                   {result.metrics.maxDrawdown}
                 </span>
                 <span className="text-[10px] text-text-tertiary">
-                  Calmar: {result.metrics.calmarRatio || '1.92'}
+                  Calmar: {result.metrics.calmarRatio}
                 </span>
               </div>
             </div>
@@ -446,7 +462,7 @@ export function DeepBacktestStudio() {
                   {result.metrics.profitFactor}
                 </span>
                 <span className="text-[10px] text-text-tertiary">
-                  Payoff: {tradeStats?.payoff || '1.65'}
+                  Payoff: {tradeStats?.payoff ?? '—'}
                 </span>
               </div>
             </div>
@@ -477,7 +493,7 @@ export function DeepBacktestStudio() {
                     <span>Portfolio Equity Growth vs Benchmark</span>
                   </h3>
                   <p className="text-[11px] text-text-tertiary">
-                    Starting with ${backtestCapital.toLocaleString()} across {backtestDays} days ({tradingPair} {timeframe})
+                    Starting with ${backtestCapital.toLocaleString()} across {backtestHistory ? testedPeriod(backtestHistory) : `${backtestDays} days`} ({tradingPair} {timeframe})
                   </p>
                 </div>
                 <div className="flex items-center gap-4 text-[11px]">
@@ -494,7 +510,7 @@ export function DeepBacktestStudio() {
 
               <div className="h-[280px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={result.equityCurve}>
+                  <AreaChart data={curve}>
                     <defs>
                       <linearGradient id="deepEquityGrad" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="0%" stopColor="#3B82F6" stopOpacity={0.25} />
@@ -541,7 +557,7 @@ export function DeepBacktestStudio() {
 
               <div className="h-[140px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={result.equityCurve}>
+                  <AreaChart data={curve}>
                     <defs>
                       <linearGradient id="drawdownGrad" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="0%" stopColor="#EF4444" stopOpacity={0.0} />
@@ -592,7 +608,7 @@ export function DeepBacktestStudio() {
                 <div className="rounded-xl border border-bg-border bg-bg-surface p-3">
                   <span className="text-[10px] font-bold text-text-tertiary uppercase">Fee & Slippage Drag</span>
                   <div className="mt-1 text-[15px] font-mono font-bold text-amber-500">
-                    {result.metrics.feeCostTotal || '-$42.50'}
+                    {result.metrics.feeCostTotal}
                   </div>
                   <span className="text-[10px] text-text-tertiary">
                     Fees ({result.metrics.feeCostTotal}) + Slip ({result.metrics.slippageCostTotal})
@@ -600,11 +616,11 @@ export function DeepBacktestStudio() {
                 </div>
 
                 <div className="rounded-xl border border-bg-border bg-bg-surface p-3">
-                  <span className="text-[10px] font-bold text-text-tertiary uppercase">Walk-Forward Robustness</span>
+                  <span className="text-[10px] font-bold text-text-tertiary uppercase">Expectancy</span>
                   <div className="mt-1 text-[15px] font-mono font-bold text-accent-blue">
-                    {result.metrics.walkForwardRobustness || '84%'}
+                    {result.metrics.expectancy}
                   </div>
-                  <span className="text-[10px] text-text-tertiary">Out-of-sample stability score</span>
+                  <span className="text-[10px] text-text-tertiary">Average result per exit</span>
                 </div>
               </div>
             )}
@@ -820,85 +836,56 @@ export function DeepBacktestStudio() {
                 <div>
                   <h3 className="text-[14px] font-bold text-text-primary flex items-center gap-2">
                     <ShieldCheck className="h-4.5 w-4.5 text-accent-blue" />
-                    <span>Monte Carlo Parametric & Bootstrap Stress Testing</span>
+                    <span>Resampled Trade Results</span>
                   </h3>
                   <p className="text-[11px] text-text-tertiary">
-                    1,000 randomized resamplings of trade order and duration to test tail risk & black swan fragility
+                    {sample
+                      ? `Each run draws ${sample.trades} trades at random, with repeats, from this backtest. It is not a forecast.`
+                      : `Resampling needs at least ${minBootstrapTrades} trades. This backtest has ${result.trades.length}.`}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-lg">
-                    1,000 Iterations Evaluated
-                  </span>
-                </div>
+                {sample && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-lg">
+                      {sample.runs.toLocaleString()} Runs
+                    </span>
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-                <div className="rounded-xl border border-bg-border bg-bg-base p-4">
-                  <span className="text-[10.5px] font-bold text-text-tertiary uppercase">Value at Risk (95% Confidence)</span>
-                  <div className="mt-1.5 text-[22px] font-bold font-mono text-amber-400">
-                    {result.metrics.monteCarloVar95 || '-4.2%'}
-                  </div>
-                  <p className="text-[10.5px] text-text-tertiary mt-1">
-                    In 95% of market conditions, maximum 1-day portfolio drawdown will not exceed this threshold.
-                  </p>
+              {sample && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                  {[
+                    { label: '5th Percentile Return', value: signedPercent(sample.returns.p5), color: 'text-amber-400', note: `5% of the runs ended below this. The median run returned ${signedPercent(sample.returns.p50)}.` },
+                    { label: '1st Percentile Return', value: signedPercent(sample.returns.p1), color: 'text-rose-400', note: `1% of the runs ended below this. The 95th percentile returned ${signedPercent(sample.returns.p95)}.` },
+                    { label: 'Runs With a Drawdown Above 15%', value: `${sample.deepDrawdownShare.toFixed(1)}%`, color: 'text-accent-blue', note: `The median drawdown between trades was ${sample.medianDrawdown.toFixed(1)}%, and 5% of the runs passed ${sample.drawdown95.toFixed(1)}%.` },
+                  ].map(({ label, value, color, note }) => (
+                    <div key={label} className="rounded-xl border border-bg-border bg-bg-base p-4">
+                      <span className="text-[10.5px] font-bold text-text-tertiary uppercase">{label}</span>
+                      <div className={`mt-1.5 text-[22px] font-bold font-mono ${color}`}>{value}</div>
+                      <p className="text-[10.5px] text-text-tertiary mt-1">{note}</p>
+                    </div>
+                  ))}
                 </div>
+              )}
 
-                <div className="rounded-xl border border-bg-border bg-bg-base p-4">
-                  <span className="text-[10.5px] font-bold text-text-tertiary uppercase">Tail Risk VaR (99% Extreme)</span>
-                  <div className="mt-1.5 text-[22px] font-bold font-mono text-rose-400">
-                    {result.metrics.monteCarloVar99 || '-7.8%'}
-                  </div>
-                  <p className="text-[10.5px] text-text-tertiary mt-1">
-                    Worst 1-percentile black swan tail loss estimate under severe volatility shock.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-bg-border bg-bg-base p-4">
-                  <span className="text-[10.5px] font-bold text-text-tertiary uppercase">Severe Drawdown Probability</span>
-                  <div className="mt-1.5 text-[22px] font-bold font-mono text-accent-blue">
-                    3.4%
-                  </div>
-                  <p className="text-[10.5px] text-text-tertiary mt-1">
-                    Probability that strategy experiences drawdown exceeding 15% during a 90-day window.
-                  </p>
-                </div>
-              </div>
-
-              {/* Stress Scenarios */}
               <h4 className="text-[12px] font-bold text-text-primary uppercase tracking-wider mb-2.5">
-                Institutional Macro Stress Scenarios
+                Worst Moments in This Backtest
               </h4>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                <div className="rounded-xl border border-bg-border bg-bg-base p-3.5">
-                  <div className="flex items-center justify-between font-bold text-text-primary mb-1">
-                    <span>Crypto Flash Crash (-25%)</span>
-                    <span className="text-emerald-400 font-mono">-1.8% Net DD</span>
+                {[
+                  { label: 'Largest losing trade', value: setbacks.worst && setbacks.worst.netPnl < 0 ? `-$${Math.abs(setbacks.worst.netPnl).toFixed(2)}` : 'None', note: setbacks.worst && setbacks.worst.netPnl < 0 ? `Closed ${setbacks.worst.exitDate} by ${setbacks.worst.reason.replaceAll('_', ' ').toLowerCase()}.` : 'No trade lost money.' },
+                  { label: 'Longest losing streak', value: `${setbacks.longestStreak} exits`, note: 'Losing exits in a row, counting each partial exit.' },
+                  { label: 'Worst month', value: setbacks.worstMonth ? signedPercent(setbacks.worstMonth.pnlPct) : '—', note: setbacks.worstMonth?.month ?? 'No month was tested.' },
+                ].map(({ label, value, note }) => (
+                  <div key={label} className="rounded-xl border border-bg-border bg-bg-base p-3.5">
+                    <div className="flex items-center justify-between font-bold text-text-primary mb-1">
+                      <span>{label}</span>
+                      <span className="text-amber-400 font-mono">{value}</span>
+                    </div>
+                    <p className="text-[10.5px] text-text-tertiary">{note}</p>
                   </div>
-                  <p className="text-[10.5px] text-text-tertiary">
-                    Stop loss bracket safeguards capital from liquidation spiral.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-bg-border bg-bg-base p-3.5">
-                  <div className="flex items-center justify-between font-bold text-text-primary mb-1">
-                    <span>Low Volatility Chop (30D)</span>
-                    <span className="text-amber-400 font-mono">-2.4% Decay</span>
-                  </div>
-                  <p className="text-[10.5px] text-text-tertiary">
-                    Minor fee drag from whipsaws during consolidation phase.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-bg-border bg-bg-base p-3.5">
-                  <div className="flex items-center justify-between font-bold text-text-primary mb-1">
-                    <span>Sustained Bull Trend (+50%)</span>
-                    <span className="text-emerald-400 font-mono">+64.2% ROI</span>
-                  </div>
-                  <p className="text-[10.5px] text-text-tertiary">
-                    Trailing stops successfully capture extended directional runners.
-                  </p>
-                </div>
+                ))}
               </div>
             </div>
           </div>
@@ -912,10 +899,12 @@ export function DeepBacktestStudio() {
                 <div>
                   <h3 className="text-[14px] font-bold text-text-primary flex items-center gap-2">
                     <Sliders className="h-4.5 w-4.5 text-accent-blue" />
-                    <span>2D Parameter Optimization Matrix</span>
+                    <span>Parameter Sensitivity</span>
                   </h3>
                   <p className="text-[11px] text-text-tertiary">
-                    Cross-examining Fast EMA (Columns) vs Slow EMA (Rows) to verify strategy robustness & eliminate curve-fitting
+                    {grid
+                      ? `Sharpe ratio for each ${grid.columnLabel}${grid.rowLabel ? ` (columns) and ${grid.rowLabel} (rows)` : ''}. Every cell is a backtest on the same real candles. A result that depends on one exact value is fragile.`
+                      : currentSensitivity?.error ?? 'Testing nearby values on real candles…'}
                   </p>
                 </div>
                 <button
@@ -927,52 +916,48 @@ export function DeepBacktestStudio() {
                 </button>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-center text-xs border border-bg-border rounded-xl overflow-hidden">
-                  <thead>
-                    <tr className="bg-bg-elevated border-b border-bg-border text-text-tertiary font-bold text-[10px] uppercase">
-                      <th className="p-3 border-r border-bg-border">Slow \ Fast</th>
-                      <th className="p-3">EMA 10</th>
-                      <th className="p-3">EMA 20</th>
-                      <th className="p-3">EMA 30</th>
-                      <th className="p-3">EMA 50</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sensitivityGrid.map((row, rIdx) => (
-                      <tr key={rIdx} className="border-b border-bg-border">
-                        <td className="p-3 bg-bg-elevated font-bold text-text-primary font-mono border-r border-bg-border">
-                          EMA {row.slow}
-                        </td>
-                        {row.cols.map((col, cIdx) => {
-                          const isHigh = col.sharpe >= 2.0
-                          const isMed = col.sharpe >= 1.4 && col.sharpe < 2.0
-                          return (
-                            <td 
-                              key={cIdx} 
-                              className={`p-3 font-mono font-bold transition-colors cursor-pointer hover:bg-bg-elevated ${
-                                col.isCurrent ? 'ring-2 ring-accent-blue ring-inset bg-accent-blue/10' : ''
-                              }`}
-                              onClick={() => {
-                                toast.info(`Selected parameter pair: Fast EMA ${col.fast} / Slow EMA ${col.slow} (Sharpe: ${col.sharpe})`)
-                              }}
-                            >
-                              <span className={isHigh ? 'text-emerald-400' : isMed ? 'text-accent-blue' : 'text-text-tertiary'}>
-                                {col.sharpe}
-                              </span>
-                              {col.isCurrent && (
-                                <span className="block text-[9px] text-accent-blue uppercase font-sans mt-0.5">
-                                  Current
-                                </span>
-                              )}
-                            </td>
-                          )
-                        })}
+              {grid && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-center text-xs border border-bg-border rounded-xl overflow-hidden">
+                    <thead>
+                      <tr className="bg-bg-elevated border-b border-bg-border text-text-tertiary font-bold text-[10px] uppercase">
+                        <th className="p-3 border-r border-bg-border">{grid.rowLabel ? `${grid.rowLabel} / ${grid.columnLabel}` : grid.columnLabel}</th>
+                        {grid.rows[0].cells.map(cell => <th key={cell.value} className="p-3">{cell.value}</th>)}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {grid.rows.map((row, rIdx) => (
+                        <tr key={rIdx} className="border-b border-bg-border">
+                          <td className="p-3 bg-bg-elevated font-bold text-text-primary font-mono border-r border-bg-border">
+                            {row.value ?? 'Sharpe'}
+                          </td>
+                          {row.cells.map(cell => {
+                            const sharpe = cell.metrics?.trades ? cell.metrics.sharpeRatio : undefined
+                            return (
+                              <td
+                                key={cell.value}
+                                title={cell.metrics ? `${signedPercent(cell.metrics.totalReturnPct)} return, ${cell.metrics.trades} trades` : 'This combination would change what the rule means.'}
+                                className={`p-3 font-mono font-bold transition-colors hover:bg-bg-elevated ${
+                                  cell.isCurrent ? 'ring-2 ring-accent-blue ring-inset bg-accent-blue/10' : ''
+                                }`}
+                              >
+                                <span className={sharpe !== undefined && sharpe >= 1 ? 'text-emerald-400' : sharpe !== undefined && sharpe > 0 ? 'text-accent-blue' : 'text-text-tertiary'}>
+                                  {sharpe?.toFixed(2) ?? (cell.metrics ? 'No trades' : '—')}
+                                </span>
+                                {cell.isCurrent && (
+                                  <span className="block text-[9px] text-accent-blue uppercase font-sans mt-0.5">
+                                    Current
+                                  </span>
+                                )}
+                              </td>
+                            )
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         )}

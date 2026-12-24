@@ -1,57 +1,10 @@
 "use client"
 
 import * as React from "react"
-import { Download, Newspaper, Mail, FileText, CheckCircle2, ArrowRight, ShieldCheck, Sparkles } from "lucide-react"
+import { Download, Newspaper, Mail } from "lucide-react"
 import { BackButton } from "@/components/ui/BackButton"
 
-interface PressRelease {
-  id: string
-  date: string
-  title: string
-  outlet: string
-  category: string
-  summary: string
-  link: string
-}
-
-const PRESS_RELEASES: PressRelease[] = [
-  {
-    id: "pr-1",
-    date: "Aug 14, 2026",
-    title: "AlgoText Unveils Institutional Arbitrage Suite & Level-2 Depth VWAP Scanner across 60+ Venues",
-    outlet: "Bloomberg Terminals & PR Newswire",
-    category: "Product Launch",
-    summary: "AlgoText announces the public release of its Level-2 orderbook depth calculator, Spot-Futures cash & carry basis yield scanner, and CEX-DEX gas latency optimization suite.",
-    link: "#"
-  },
-  {
-    id: "pr-2",
-    date: "Jul 28, 2026",
-    title: "AlgoText Closes $18M Series A Funding Round to Expand AI Genetic Parameter Optimization Engine",
-    outlet: "TechCrunch",
-    category: "Corporate Funding",
-    summary: "Led by top FinTech & Quantitative Venture Capital firms, the Series A capital will accelerate the development of real-time financial NLP sentiment engines and sub-millisecond execution.",
-    link: "#"
-  },
-  {
-    id: "pr-3",
-    date: "May 10, 2026",
-    title: "AlgoText Surpasses $8.5M Monthly Automated Trading Volume with 99.99% Engine Uptime",
-    outlet: "CoinDesk Institutional",
-    category: "Milestone",
-    summary: "Over 1,240 active quantitative strategies are now running on AlgoText, executing orders with zero platform volume markups across major global exchanges.",
-    link: "#"
-  }
-]
-
 export default function PressPage() {
-  const [downloaded, setDownloaded] = React.useState(false)
-
-  function handleDownloadKit() {
-    setDownloaded(true)
-    setTimeout(() => setDownloaded(false), 3000)
-  }
-
   return (
     <div className="min-h-screen bg-white pt-2 pb-32">
       
@@ -72,25 +25,10 @@ export default function PressPage() {
         </h1>
         
         <p className="text-xl text-gray-600 leading-relaxed mb-10 max-w-2xl mx-auto">
-          Official announcements, executive press kits, high-res brand logos, and media contact channels for AlgoText.ai.
+          Logos and a contact address for writing about AlgoText.ai.
         </p>
 
         <div className="flex flex-wrap items-center justify-center gap-4">
-          <button 
-            onClick={handleDownloadKit}
-            className="inline-flex items-center gap-2 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white px-7 py-4 text-base font-bold shadow-lg shadow-blue-500/25 transition-all hover:scale-105"
-          >
-            {downloaded ? (
-              <>
-                <CheckCircle2 className="h-5 w-5 text-emerald-300 animate-bounce" /> Brand Kit Downloaded (.ZIP)
-              </>
-            ) : (
-              <>
-                <Download className="h-5 w-5" /> Download Full Press Kit (35 MB ZIP)
-              </>
-            )}
-          </button>
-
           <a 
             href="mailto:press@algotext.ai" 
             className="inline-flex items-center gap-2 rounded-2xl border border-gray-300 bg-white text-gray-900 px-7 py-4 text-base font-bold hover:bg-gray-50 transition-colors"
@@ -107,33 +45,10 @@ export default function PressPage() {
             <span className="text-xs font-bold uppercase tracking-widest text-blue-600 mb-2 block">Company Announcements</span>
             <h2 className="text-3xl md:text-4xl font-extrabold text-gray-900 tracking-tight">Official Press Releases</h2>
           </div>
-          <p className="text-sm text-gray-500 font-medium">Updated weekly with corporate milestone announcements.</p>
         </div>
 
-        <div className="flex flex-col gap-6">
-          {PRESS_RELEASES.map((pr) => (
-            <div 
-              key={pr.id} 
-              className="group rounded-3xl border border-gray-200 bg-white p-8 transition-all hover:shadow-xl hover:border-blue-300"
-            >
-              <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-gray-500 mb-3">
-                <span className="bg-blue-50 text-blue-700 px-3 py-1 rounded-lg border border-blue-200">{pr.category}</span>
-                <span className="font-bold text-gray-900">{pr.outlet}</span>
-                <span>•</span>
-                <span>{pr.date}</span>
-              </div>
-
-              <h3 className="text-2xl font-bold text-gray-900 group-hover:text-blue-600 transition-colors mb-3 leading-snug">
-                {pr.title}
-              </h3>
-              
-              <p className="text-gray-600 leading-relaxed text-base mb-4">{pr.summary}</p>
-              
-              <div className="flex items-center gap-2 text-blue-600 font-bold text-sm group-hover:translate-x-1 transition-transform">
-                Read Full Release <ArrowRight className="h-4 w-4" />
-              </div>
-            </div>
-          ))}
+        <div className="rounded-3xl border border-gray-200 bg-white p-8 text-center text-gray-600">
+          There are no press releases yet. Announcements will appear here.
         </div>
       </section>
 
@@ -152,14 +67,16 @@ export default function PressPage() {
             <div className="flex items-center justify-between mt-auto pt-4 border-t border-white/10">
               <div>
                 <h4 className="font-bold text-white text-base">Primary Dark Logo</h4>
-                <p className="text-xs text-gray-400">SVG, PNG (Transparent 4000x1000px)</p>
+                <p className="text-xs text-gray-400">SVG</p>
               </div>
-              <button 
-                onClick={handleDownloadKit}
+              <a
+                href="/brand/algotext-dark.svg"
+                download
+                aria-label="Download the dark logo"
                 className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/10 text-white hover:bg-blue-600 transition-colors shadow-md"
               >
                 <Download className="h-5 w-5" />
-              </button>
+              </a>
             </div>
           </div>
 
@@ -173,14 +90,16 @@ export default function PressPage() {
             <div className="flex items-center justify-between mt-auto pt-4 border-t border-gray-200">
               <div>
                 <h4 className="font-bold text-gray-900 text-base">Primary Light Logo</h4>
-                <p className="text-xs text-gray-500">SVG, PNG (Transparent 4000x1000px)</p>
+                <p className="text-xs text-gray-500">SVG</p>
               </div>
-              <button 
-                onClick={handleDownloadKit}
+              <a
+                href="/brand/algotext-light.svg"
+                download
+                aria-label="Download the light logo"
                 className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gray-200 text-gray-900 hover:bg-blue-600 hover:text-white transition-colors shadow-md"
               >
                 <Download className="h-5 w-5" />
-              </button>
+              </a>
             </div>
           </div>
         </div>
@@ -192,7 +111,7 @@ export default function PressPage() {
           <div className="space-y-2 text-center md:text-left">
             <h3 className="text-2xl font-extrabold text-white">Media Inquiries & Interview Requests</h3>
             <p className="text-sm text-gray-300 max-w-xl">
-              Our executive team is available for expert commentary on quantitative trading, AI prompt engineering, and digital asset market structures.
+              Write to us with questions about AlgoText.
             </p>
           </div>
           <a 

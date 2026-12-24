@@ -7,10 +7,16 @@ import {
   Area, AreaChart, BarChart, Bar, Cell, ComposedChart, ReferenceLine 
 } from 'recharts'
 import { 
-  generateMockData, runLocalBacktest, OHLCV, BacktestResult, 
-  calculateEMA, calculateRSI, calculateBollingerBands, calculateMACD, getRealisticAssetPrice,
-  getMarketBacktestData
+  type OHLCV,
+  calculateEMA, calculateRSI, calculateBollingerBands, calculateMACD
 } from '@/lib/backtester/engine'
+import { historySummary, loadHistoricalMarket, simulateHistoricalMarket, testedPeriod, type HistoricalBacktest } from '@/lib/builder/backtestHistory'
+import { strategyLines, type StrategyLine } from '@/lib/builder/chartIndicators'
+import { formatMarketPrice, spotVenues } from '@/lib/prices/marketQuote'
+import { ALL_ASSETS } from '@/lib/constants/assets'
+import { useSpotQuotes } from '@/lib/prices/useSpotQuotes'
+import { intervalMs, latestCloseTime } from '@/lib/paper/market'
+import { TimeframeSchema } from '@/lib/types/strategy'
 import { 
   TrendingUp, TrendingDown, ArrowUpRight, ArrowDownRight, Layers, Sliders, 
   Play, Pause, RefreshCw, Zap, ShieldCheck, BarChart3, LayoutGrid, CheckCircle2, 
@@ -55,15 +61,23 @@ interface ChartDataPoint {
   macd?: number
   macdSignal?: number
   macdHist?: number
-  tradeEvent?: {
-    side: 'BUY_LONG' | 'SELL_SHORT' | 'EXIT'
-    price: number
-    label: string
-    netPnl?: number
-    pnlPct?: number
-    reason?: string
-  }
+  tradeEvents?: TradeEvent[]
+  /** Values of the strategy's own indicators, by line key. */
+  lines?: Record<string, number | null>
 }
+
+interface TradeEvent {
+  side: 'BUY_LONG' | 'SELL_SHORT' | 'EXIT'
+  price: number
+  label: string
+  netPnl?: number
+  pnlPct?: number
+  reason: string
+}
+
+const lineColors = ['#e11d48', '#0891b2', '#7c3aed', '#ca8a04', '#16a34a', '#db2777', '#475569']
+const maxChartBacktestCandles = 5_000
+const exitLabels: Partial<Record<string, string>> = { TAKE_PROFIT: 'TP', STOP_LOSS: 'SL', TRAILING_STOP: 'TRAIL', END_OF_DATA: 'END' }
 
 /**
  * Institutional ZigZag indicator: connects swing highs and swing lows
@@ -157,56 +171,65 @@ export function StrategyChartViewer() {
   const [showEma200, setShowEma200] = React.useState<boolean>(false)
   const [showBollinger, setShowBollinger] = React.useState<boolean>(true)
   const [showTrades, setShowTrades] = React.useState<boolean>(true)
-  const [subChartType, setSubChartType] = React.useState<'rsi' | 'volume' | 'macd'>('rsi')
+  const [showStrategyLines, setShowStrategyLines] = React.useState<boolean>(true)
+  const [subChartType, setSubChartType] = React.useState<string>('rsi')
   const [isBlotterOpen, setIsBlotterOpen] = React.useState<boolean>(true)
   const [isSimulating, setIsSimulating] = React.useState<boolean>(false)
   const [isLiveActive, setIsLiveActive] = React.useState<boolean>(true)
   const [chartMode, setChartMode] = React.useState<'area' | 'bar'>('area')
 
   // Chart dataset and backtest state
-  const [chartData, setChartData] = React.useState<ChartDataPoint[]>([])
-  const [backtestStats, setBacktestStats] = React.useState<BacktestResult | null>(null)
-  const [currentPrice, setCurrentPrice] = React.useState<number>(() => getRealisticAssetPrice(tradingPair).price)
-  const [priceChange24h, setPriceChange24h] = React.useState<{ val: number; pct: number }>({ val: 0, pct: 0 })
-  const [stats24h, setStats24h] = React.useState<{ high: number; low: number; volume: number }>({ high: 0, low: 0, volume: 0 })
-  const [lastTickDirection, setLastTickDirection] = React.useState<'up' | 'down' | 'neutral'>('neutral')
-  const [dataSource, setDataSource] = React.useState<'binance_live' | 'binance_ws' | 'market_replay'>('binance_live')
-  const [wsConnected, setWsConnected] = React.useState<boolean>(false)
-  const [isFetchingRealData, setIsFetchingRealData] = React.useState<boolean>(false)
+  const [chartSnapshot, setChartSnapshot] = React.useState<{ key: string; data: ChartDataPoint[]; lines: StrategyLine[]; backtest: HistoricalBacktest | null; issue?: string }>()
+  const chartKey = `${tradingPair}:${timeframe}`
+  const chartData = chartSnapshot?.key === chartKey ? chartSnapshot.data : []
+  const backtestStats = chartSnapshot?.key === chartKey ? chartSnapshot.backtest : null
+  const backtestIssue = chartSnapshot?.key === chartKey ? chartSnapshot.issue : undefined
+  const lines = chartSnapshot?.key === chartKey ? chartSnapshot.lines : []
+  const priceLines = showStrategyLines ? lines.filter(line => line.pane === 'price') : []
+  const ownLines = lines.filter(line => line.pane === 'own')
+  const ownLine = ownLines.find(line => line.key === subChartType)
+  const pane = ownLine || ['volume', 'macd'].includes(subChartType) ? subChartType : 'rsi'
+  const { ticker } = useSpotQuotes(tradingPair, isLiveActive)
+  const priceChange = ticker?.change24h
+  const venue = ticker?.source
+  const requestVersion = React.useRef(0)
 
-  // Build high-resolution chart series using real historical candlestick data
   const computeChartSeries = React.useCallback(async () => {
+    const requestId = ++requestVersion.current
     setIsSimulating(true)
-    setIsFetchingRealData(true)
     try {
-      let ohlcv: OHLCV[] = []
-      
-      // 1. Fetch real historical candlestick data from Binance API
-      const clean = tradingPair.replace(/[\/\-_]/g, '').toUpperCase()
-      const symbolParam = clean.endsWith('USDT') || clean.endsWith('USD') ? clean : `${clean}USDT`
-      const barsPerDay = timeframe === '1m' ? 1440 : timeframe === '5m' ? 288 : timeframe === '15m' ? 96 : timeframe === '1h' ? 24 : timeframe === '4h' ? 6 : 1
-      const barsNeeded = Math.min(1000, Math.max(80, Math.floor(lookbackDays * barsPerDay)))
+      const parsed = TimeframeSchema.safeParse(timeframe)
+      if (!parsed.success) throw new Error('Invalid chart interval')
+      const duration = intervalMs[parsed.data]
 
-      try {
-        const res = await fetch(`/api/klines?symbol=${encodeURIComponent(symbolParam)}&interval=${encodeURIComponent(timeframe)}&limit=${barsNeeded}`, {
-          signal: AbortSignal.timeout(5000)
-        })
-        if (res.ok) {
-          const json = await res.json()
-          if (Array.isArray(json.candles) && json.candles.length >= 20) {
-            ohlcv = json.candles
-            setDataSource('binance_live')
-          }
+      // The strategy's trades and indicators come from the same history as every other backtest.
+      let backtest: HistoricalBacktest | null = null
+      let issue: string | undefined
+      let ohlcv: OHLCV[] | undefined
+      let strategySeries: StrategyLine[] = []
+      if (strategyDSL?.instruments[0]?.symbol === tradingPair && strategyDSL.entryConditions.length) {
+        try {
+          const days = Math.min(lookbackDays, maxChartBacktestCandles * duration / intervalMs['1d'])
+          const config = { capital: 10_000, days, slippage: 0.03, feeRate: 0.1, benchmark: '' }
+          const market = await loadHistoricalMarket(strategyDSL, config, AbortSignal.timeout(30_000))
+          if (requestId !== requestVersion.current) return
+          ohlcv = market.bars
+          strategySeries = strategyLines(strategyDSL, market.bars, market.series)
+          backtest = simulateHistoricalMarket(strategyDSL, config, market)
+          backtest.history.requestedDays = lookbackDays
+        } catch (error: unknown) {
+          issue = error instanceof Error ? error.message : 'The strategy could not be backtested.'
         }
-      } catch (fetchErr) {
-        console.warn("Live Binance klines fetch warning, falling back to engine data:", fetchErr)
       }
-
-      // 2. Fallback to getMarketBacktestData if direct fetch had issues
-      if (ohlcv.length === 0) {
-        ohlcv = await getMarketBacktestData(tradingPair, timeframe, lookbackDays)
-        setDataSource('market_replay')
+      if (!ohlcv) {
+        const limit = Math.min(1000, Math.max(80, Math.ceil(lookbackDays * intervalMs['1d'] / duration)))
+        const query = new URLSearchParams({ symbol: tradingPair, interval: timeframe, limit: String(limit) })
+        if (venue) query.set('source', venue)
+        const response = await fetch('/api/klines?' + query, { signal: AbortSignal.timeout(12_000), cache: 'no-store' })
+        if (!response.ok) throw new Error('Live chart data unavailable')
+        ohlcv = (await response.json() as { candles: OHLCV[] }).candles
       }
+      if (requestId !== requestVersion.current) return
 
       const closes = ohlcv.map(d => d.close)
       const zigzagSeries = calculateZigZag(ohlcv, 1.8)
@@ -217,34 +240,20 @@ export function StrategyChartViewer() {
       const rsi = calculateRSI(closes, 14)
       const macd = calculateMACD(closes, 12, 26, 9)
 
-      // Run backtest on the real market candles if strategyDSL is present
-      let btResult: BacktestResult | null = null
-      const tradeMap = new Map<string, any>()
-      
-      if (strategyDSL) {
-        try {
-          btResult = runLocalBacktest(strategyDSL, ohlcv)
-          setBacktestStats(btResult)
-          
-          btResult.trades.forEach(trade => {
-            tradeMap.set(trade.entryDate, {
-              side: trade.side,
-              price: trade.entryPrice,
-              label: trade.side === 'BUY_LONG' ? 'BUY ▲' : 'SELL ▼',
-              reason: 'ENTRY_SIGNAL'
-            })
-            tradeMap.set(trade.exitDate, {
-              side: 'EXIT',
-              price: trade.exitPrice,
-              label: `EXIT ${trade.reason === 'TAKE_PROFIT' ? 'TP' : trade.reason === 'STOP_LOSS' ? 'SL' : 'CLOSE'}`,
-              netPnl: trade.netPnl,
-              pnlPct: trade.pnlPercent,
-              reason: trade.reason
-            })
-          })
-        } catch (err) {
-          console.error("Backtest execution error on real candles in StrategyChartViewer:", err)
+      // A reversal closes one trade and opens another on the same candle, so each candle keeps a list.
+      const events = new Map<string, TradeEvent[]>()
+      const addEvent = (date: string, event: TradeEvent) => events.set(date, [...(events.get(date) ?? []), event])
+      const opened = new Set<string>()
+      for (const trade of backtest?.trades ?? []) {
+        const entry = `${trade.entryDate}:${trade.side}:${trade.entryPrice}`
+        if (!opened.has(entry)) {
+          opened.add(entry) // Partial exits of one position share a single entry.
+          addEvent(trade.entryDate, { side: trade.side === 'BUY_LONG' ? 'BUY_LONG' : 'SELL_SHORT', price: trade.entryPrice, label: trade.side === 'BUY_LONG' ? 'LONG ▲' : 'SHORT ▼', reason: 'ENTRY SIGNAL' })
         }
+        addEvent(trade.exitDate, {
+          side: 'EXIT', price: trade.exitPrice, label: `EXIT ${exitLabels[trade.reason] ?? 'CLOSE'}`,
+          netPnl: trade.netPnl, pnlPct: trade.pnlPercent, reason: trade.reason.replaceAll('_', ' '),
+        })
       }
 
       const compiled: ChartDataPoint[] = ohlcv.map((d, i) => ({
@@ -267,137 +276,44 @@ export function StrategyChartViewer() {
         macd: +macd.macdLine[i].toFixed(4),
         macdSignal: +macd.signalLine[i].toFixed(4),
         macdHist: +macd.histogram[i].toFixed(4),
-        tradeEvent: tradeMap.get(d.date)
+        tradeEvents: events.get(d.date),
+        lines: Object.fromEntries(strategySeries.map(line => [line.key, line.values[i]])),
       }))
 
-      setChartData(compiled.slice(-140))
+      setChartSnapshot({ key: chartKey, data: compiled.slice(-140), lines: strategySeries, backtest, issue })
       
-      if (ohlcv.length > 0) {
-        const last = ohlcv[ohlcv.length - 1]
-        setCurrentPrice(last.close)
-        
-        // Compute real 24-hour metrics
-        const nowTs = last.timestamp || Date.now()
-        const ts24hAgo = nowTs - 24 * 60 * 60 * 1000
-        const candle24h = ohlcv.find(c => c.timestamp >= ts24hAgo) || ohlcv[Math.max(0, ohlcv.length - 25)]
-        const diff = last.close - candle24h.close
-        const pct = (diff / candle24h.close) * 100
-        setPriceChange24h({
-          val: +diff.toFixed(2),
-          pct: +pct.toFixed(2)
-        })
-
-        const slice24h = ohlcv.filter(c => c.timestamp >= ts24hAgo)
-        const h24 = slice24h.length ? Math.max(...slice24h.map(c => c.high)) : last.high
-        const l24 = slice24h.length ? Math.min(...slice24h.map(c => c.low)) : last.low
-        const v24 = slice24h.length ? slice24h.reduce((s, c) => s + c.volume, 0) : last.volume
-        setStats24h({ high: h24, low: l24, volume: v24 })
+    } catch {
+      if (requestId === requestVersion.current) {
+        setChartSnapshot(undefined)
       }
-    } catch (err) {
-      console.error("Error computing real chart series:", err)
     } finally {
-      setIsSimulating(false)
-      setIsFetchingRealData(false)
+      if (requestId === requestVersion.current) setIsSimulating(false)
     }
-  }, [tradingPair, timeframe, lookbackDays, strategyDSL])
+  }, [chartKey, tradingPair, timeframe, venue, lookbackDays, strategyDSL])
 
   React.useEffect(() => {
-    computeChartSeries()
-  }, [computeChartSeries])
-
-  // Real-Time Binance WebSocket Stream for Genuine Tick-by-Tick Market Prices
-  React.useEffect(() => {
-    if (!isLiveActive || typeof window === 'undefined') return
-
-    const clean = tradingPair.replace(/[\/\-_]/g, '').toLowerCase()
-    const streamSymbol = clean.endsWith('usdt') || clean.endsWith('usd') ? clean : `${clean}usdt`
-    let ws: WebSocket | null = null
-    let reconnectTimer: any = null
-    let isSubscribed = true
-
-    const connect = () => {
-      try {
-        ws = new WebSocket(`wss://stream.binance.com:9443/ws/${streamSymbol}@ticker`)
-        
-        ws.onopen = () => {
-          if (!isSubscribed) return
-          setWsConnected(true)
-          setDataSource('binance_ws')
-        }
-
-        ws.onmessage = (event) => {
-          if (!isSubscribed) return
-          try {
-            const data = JSON.parse(event.data)
-            if (data && data.c) {
-              const livePrice = parseFloat(data.c)
-              const changePct = parseFloat(data.P)
-              const changeVal = parseFloat(data.p)
-              const high24h = parseFloat(data.h)
-              const low24h = parseFloat(data.l)
-              const vol24h = parseFloat(data.v)
-
-              setCurrentPrice(prev => {
-                if (Math.abs(livePrice - prev) > 0.00000001) {
-                  setLastTickDirection(livePrice >= prev ? 'up' : 'down')
-                }
-                return livePrice
-              })
-
-              setPriceChange24h({ val: +changeVal.toFixed(2), pct: +changePct.toFixed(2) })
-              setStats24h({ high: high24h, low: low24h, volume: vol24h })
-
-              // Update the active candle on the chart in real time
-              setChartData(prev => {
-                if (!prev.length) return prev
-                const lastIdx = prev.length - 1
-                const lastPoint = prev[lastIdx]
-                const updated = [...prev]
-                updated[lastIdx] = {
-                  ...lastPoint,
-                  close: livePrice,
-                  high: Math.max(lastPoint.high, livePrice),
-                  low: Math.min(lastPoint.low, livePrice)
-                }
-                return updated
-              })
-            }
-          } catch {
-            // ignore parse glitch
-          }
-        }
-
-        ws.onerror = () => {
-          setWsConnected(false)
-        }
-
-        ws.onclose = () => {
-          setWsConnected(false)
-          if (isSubscribed) {
-            reconnectTimer = setTimeout(connect, 4000)
-          }
-        }
-      } catch {
-        setWsConnected(false)
+    void computeChartSeries()
+    const frame = TimeframeSchema.safeParse(timeframe)
+    let previousClose = frame.success ? latestCloseTime(frame.data, Date.now()) : 0
+    const timer = isLiveActive && frame.success ? setInterval(() => {
+      const close = latestCloseTime(frame.data, Date.now())
+      if (close !== previousClose) {
+        previousClose = close
+        void computeChartSeries()
       }
-    }
-
-    connect()
-
+    }, 5_000) : undefined
     return () => {
-      isSubscribed = false
-      if (ws) ws.close()
-      if (reconnectTimer) clearTimeout(reconnectTimer)
+      requestVersion.current++
+      clearInterval(timer)
     }
-  }, [tradingPair, isLiveActive])
+  }, [computeChartSeries, isLiveActive, timeframe])
 
   // Custom Dot for Trade Executions
   const renderTradeMarkerDot = (props: any) => {
     if (!showTrades) return null
     const { cx, cy, payload } = props
-    if (!payload?.tradeEvent) return null
-
-    const event = payload.tradeEvent
+    const event: TradeEvent | undefined = payload?.tradeEvents?.at(-1)
+    if (!event) return null
     const isBuy = event.side === 'BUY_LONG'
     const isExit = event.side === 'EXIT'
     const isWin = (event.netPnl || 0) >= 0
@@ -492,36 +408,42 @@ export function StrategyChartViewer() {
               <span className="font-bold">{pt.rsi}</span>
             </div>
           )}
+          {lines.map((line, index) => pt.lines?.[line.key] != null && (
+            <div key={line.key} className="flex justify-between gap-3" style={{ color: lineColors[index % lineColors.length] }}>
+              <span>{line.label}:</span>
+              <span className="font-semibold">{line.pane === 'price' ? `$${formatCryptoPrice(pt.lines[line.key])}` : Number(pt.lines[line.key]!.toPrecision(5))}</span>
+            </div>
+          ))}
         </div>
 
         {/* Trade Execution Flag If Present */}
-        {pt.tradeEvent && (
-          <div className={`mt-2.5 p-2 rounded-lg border ${
-            pt.tradeEvent.side === 'BUY_LONG' 
+        {pt.tradeEvents?.map((event, eventIndex) => (
+          <div key={eventIndex} className={`mt-2.5 p-2 rounded-lg border ${
+            event.side === 'BUY_LONG' 
               ? (isWhite ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300')
-              : pt.tradeEvent.side === 'EXIT'
-              ? (pt.tradeEvent.netPnl || 0) >= 0 
+              : event.side === 'EXIT'
+              ? (event.netPnl || 0) >= 0 
                 ? (isWhite ? 'bg-sky-50 border-sky-300 text-sky-800' : 'bg-sky-950/60 border-sky-500/40 text-sky-300')
                 : (isWhite ? 'bg-rose-50 border-rose-300 text-rose-800' : 'bg-rose-950/60 border-rose-500/40 text-rose-300')
               : (isWhite ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-amber-950/60 border-amber-500/40 text-amber-300')
           }`}>
             <div className="flex items-center justify-between font-bold text-[11px]">
-              <span>⚡ {pt.tradeEvent.label}</span>
-              <span>${formatCryptoPrice(pt.tradeEvent.price)}</span>
+              <span>⚡ {event.label}</span>
+              <span>${formatCryptoPrice(event.price)}</span>
             </div>
-            {pt.tradeEvent.pnlPct !== undefined && (
+            {event.pnlPct !== undefined && (
               <div className="text-[10px] mt-1 flex justify-between font-mono">
                 <span>Realized PnL:</span>
-                <span className={`font-bold ${pt.tradeEvent.pnlPct >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                  {pt.tradeEvent.pnlPct >= 0 ? '+' : ''}{pt.tradeEvent.pnlPct}% (${pt.tradeEvent.netPnl?.toFixed(2)})
+                <span className={`font-bold ${event.pnlPct >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                  {event.pnlPct >= 0 ? '+' : ''}{event.pnlPct}% (${event.netPnl?.toFixed(2)})
                 </span>
               </div>
             )}
             <div className={`text-[9px] mt-0.5 ${isWhite ? 'text-slate-500' : 'text-slate-400'}`}>
-              Trigger: {pt.tradeEvent.reason || 'Confluence Rule'}
+              Trigger: {event.reason}
             </div>
           </div>
-        )}
+        ))}
       </div>
     )
   }
@@ -548,46 +470,31 @@ export function StrategyChartViewer() {
                   : 'bg-slate-900 border-slate-700 text-white hover:border-accent-blue'
               }`}
             >
-              <option value="BTC/USDT">BTC/USDT • Bitcoin</option>
-              <option value="ETH/USDT">ETH/USDT • Ethereum</option>
-              <option value="SOL/USDT">SOL/USDT • Solana</option>
-              <option value="BNB/USDT">BNB/USDT • Binance Coin</option>
-              <option value="DOGE/USDT">DOGE/USDT • Dogecoin</option>
-              <option value="XRP/USDT">XRP/USDT • Ripple</option>
-              <option value="ADA/USDT">ADA/USDT • Cardano</option>
-              <option value="AVAX/USDT">AVAX/USDT • Avalanche</option>
-              <option value="LINK/USDT">LINK/USDT • Chainlink</option>
-              <option value="NEAR/USDT">NEAR/USDT • Near Protocol</option>
-              <option value="SUI/USDT">SUI/USDT • Sui</option>
-              <option value="PEPE/USDT">PEPE/USDT • Pepe</option>
-              <option value="PAXG/USDT">PAXG/USDT • Pax Gold</option>
+              {!ALL_ASSETS.some(asset => asset.symbol === tradingPair) && <option value={tradingPair}>{tradingPair}</option>}
+              {ALL_ASSETS.map(asset => <option key={asset.symbol} value={asset.symbol}>{asset.symbol} • {asset.name}</option>)}
             </select>
             
             <div className="flex items-baseline gap-2 font-mono">
               <span className={`text-base font-extrabold flex items-center gap-1 ${isWhite ? 'text-slate-900' : 'text-white'}`}>
-                ${formatCryptoPrice(currentPrice)}
-                {lastTickDirection === 'up' && (
-                  <span className="inline-block h-2 w-2 rounded-full bg-emerald-500 animate-ping" />
-                )}
-                {lastTickDirection === 'down' && (
-                  <span className="inline-block h-2 w-2 rounded-full bg-rose-500 animate-ping" />
-                )}
+                {formatMarketPrice(ticker?.price, tradingPair)}
               </span>
               <span className={`flex items-center text-xs font-bold ${
-                priceChange24h.pct >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                (priceChange ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'
               }`}>
-                {priceChange24h.pct >= 0 ? <ArrowUpRight className="h-3.5 w-3.5" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
-                {priceChange24h.pct >= 0 ? '+' : ''}{priceChange24h.pct}%
+                {priceChange === undefined ? '—' : <>
+                  {priceChange >= 0 ? <ArrowUpRight className="h-3.5 w-3.5" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
+                  {priceChange >= 0 ? '+' : ''}{priceChange.toFixed(2)}%
+                </>}
               </span>
             </div>
 
-            {stats24h.high > 0 && (
+            {ticker && (
               <div className={`hidden 2xl:flex items-center gap-2.5 text-[10.5px] font-mono border-l pl-2.5 ${
                 isWhite ? 'border-slate-200 text-slate-500' : 'border-slate-800 text-slate-400'
               }`}>
-                <span>24h H: <strong className={isWhite ? 'text-slate-800' : 'text-slate-200'}>${formatCryptoPrice(stats24h.high)}</strong></span>
-                <span>24h L: <strong className={isWhite ? 'text-slate-800' : 'text-slate-200'}>${formatCryptoPrice(stats24h.low)}</strong></span>
-                <span>24h Vol: <strong className={isWhite ? 'text-slate-800' : 'text-slate-200'}>{formatCryptoAmount(stats24h.volume)}</strong></span>
+                <span>24h H: <strong className={isWhite ? 'text-slate-800' : 'text-slate-200'}>{formatMarketPrice(ticker.high24h, tradingPair)}</strong></span>
+                <span>24h L: <strong className={isWhite ? 'text-slate-800' : 'text-slate-200'}>{formatMarketPrice(ticker.low24h, tradingPair)}</strong></span>
+                <span>24h Vol: <strong className={isWhite ? 'text-slate-800' : 'text-slate-200'}>{formatCryptoAmount(ticker.volume24h)}</strong></span>
               </div>
             )}
           </div>
@@ -707,6 +614,21 @@ export function StrategyChartViewer() {
             <Zap className="h-3 w-3 text-emerald-600" />
             <span>Trades Overlay</span>
           </button>
+
+          {lines.length > 0 && (
+            <button
+              onClick={() => setShowStrategyLines(!showStrategyLines)}
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-mono font-bold border transition-all ${
+                showStrategyLines
+                  ? (isWhite ? 'bg-sky-100/70 border-sky-300 text-sky-800 shadow-xs' : 'bg-cyan-500/15 border-cyan-500/50 text-cyan-300')
+                  : (isWhite ? 'border-slate-200 bg-white text-slate-500 hover:text-slate-800' : 'border-slate-800 bg-slate-900/60 text-slate-500 hover:text-slate-300')
+              }`}
+              title={lines.map(line => line.label).join('\n')}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+              <span>Strategy Rules</span>
+            </button>
+          )}
         </div>
 
         {/* Right: Actions, Live Stream & Theme Switcher */}
@@ -716,21 +638,21 @@ export function StrategyChartViewer() {
             onClick={() => setIsLiveActive(!isLiveActive)}
             className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${
               isLiveActive
-                ? (wsConnected 
+                ? (ticker
                     ? (isWhite ? 'bg-emerald-50 border-emerald-300 text-emerald-800 shadow-xs' : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300')
                     : (isWhite ? 'bg-blue-50 border-blue-200 text-blue-800 shadow-xs' : 'bg-blue-500/15 border-blue-500/40 text-blue-300'))
                 : (isWhite ? 'bg-white border-slate-300 text-slate-500' : 'bg-slate-800 border-slate-700 text-slate-400')
             }`}
-            title={isLiveActive ? (wsConnected ? "Connected to Binance Live L2 WebSocket" : "Binance Real Historical Candles Loaded") : "Real-time Stream Paused"}
+            title={isLiveActive ? (ticker ? spotVenues[ticker.source] + " Spot price feed" : "Spot feed unavailable") : "Quote updates paused"}
           >
             {isLiveActive ? (
               <>
                 <span className="relative flex h-2 w-2">
-                  <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${wsConnected ? 'bg-emerald-400' : 'bg-blue-400'}`} />
-                  <span className={`relative inline-flex rounded-full h-2 w-2 ${wsConnected ? 'bg-emerald-500' : 'bg-blue-500'}`} />
+                  <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${ticker ? 'bg-emerald-400' : 'bg-blue-400'}`} />
+                  <span className={`relative inline-flex rounded-full h-2 w-2 ${ticker ? 'bg-emerald-500' : 'bg-blue-500'}`} />
                 </span>
                 <span className="hidden sm:inline font-mono">
-                  {wsConnected ? 'Binance Live WS' : 'Binance Live Feed'}
+                  {ticker ? spotVenues[ticker.source] + ' Spot' : 'Feed unavailable'}
                 </span>
               </>
             ) : (
@@ -810,7 +732,7 @@ export function StrategyChartViewer() {
           <div className="flex items-center gap-3">
             <span className={`font-bold flex items-center gap-1.5 ${isWhite ? 'text-slate-900' : 'text-slate-200'}`}>
               <Activity className="h-3.5 w-3.5 text-blue-600" />
-              <span>{strategyName || "Institutional Strategy"}</span>
+              <span>{strategyName || "Strategy"}</span>
             </span>
             <span className={isWhite ? 'text-slate-300' : 'text-slate-600'}>•</span>
             <span>
@@ -841,10 +763,10 @@ export function StrategyChartViewer() {
           </div>
 
           <div className="flex items-center gap-2">
-            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+            <span title={historySummary(backtestStats.history)} className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
               isWhite ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/30'
             }`}>
-              ✓ Verified Backtest
+              {testedPeriod(backtestStats.history)} of Binance Spot candles
             </span>
           </div>
         </div>
@@ -974,6 +896,19 @@ export function StrategyChartViewer() {
                 />
               )}
 
+              {/* Price-scale indicators that the strategy's rules read */}
+              {priceLines.map(line => (
+                <Line
+                  key={line.key}
+                  type="linear"
+                  dataKey={(point: ChartDataPoint) => point.lines?.[line.key]}
+                  stroke={lineColors[lines.indexOf(line) % lineColors.length]}
+                  strokeWidth={1.75}
+                  dot={false}
+                  isAnimationActive={false}
+                />
+              ))}
+
               {/* Main Price Area with Trade Markers - Zig-Zag Market Construction */}
               <Area 
                 type="linear" 
@@ -997,7 +932,7 @@ export function StrategyChartViewer() {
               <button
                 onClick={() => setSubChartType('rsi')}
                 className={`px-2 py-0.5 rounded transition-all ${
-                  subChartType === 'rsi' 
+                  pane === 'rsi' 
                     ? (isWhite ? 'bg-purple-600 text-white shadow-xs' : 'bg-violet-500/20 text-violet-300 border border-violet-500/40') 
                     : (isWhite ? 'text-slate-600 hover:text-slate-900' : 'text-slate-500 hover:text-slate-300')
                 }`}
@@ -1007,7 +942,7 @@ export function StrategyChartViewer() {
               <button
                 onClick={() => setSubChartType('volume')}
                 className={`px-2 py-0.5 rounded transition-all ${
-                  subChartType === 'volume' 
+                  pane === 'volume' 
                     ? (isWhite ? 'bg-sky-600 text-white shadow-xs' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40') 
                     : (isWhite ? 'text-slate-600 hover:text-slate-900' : 'text-slate-500 hover:text-slate-300')
                 }`}
@@ -1017,16 +952,30 @@ export function StrategyChartViewer() {
               <button
                 onClick={() => setSubChartType('macd')}
                 className={`px-2 py-0.5 rounded transition-all ${
-                  subChartType === 'macd' 
+                  pane === 'macd' 
                     ? (isWhite ? 'bg-emerald-600 text-white shadow-xs' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40') 
                     : (isWhite ? 'text-slate-600 hover:text-slate-900' : 'text-slate-500 hover:text-slate-300')
                 }`}
               >
                 MACD (12,26,9)
               </button>
+              {ownLines.map(line => (
+                <button
+                  key={line.key}
+                  onClick={() => setSubChartType(line.key)}
+                  title={line.label}
+                  className={`max-w-[190px] truncate px-2 py-0.5 rounded transition-all ${
+                    pane === line.key
+                      ? (isWhite ? 'bg-sky-600 text-white shadow-xs' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40')
+                      : (isWhite ? 'text-slate-600 hover:text-slate-900' : 'text-slate-500 hover:text-slate-300')
+                  }`}
+                >
+                  {line.label}
+                </button>
+              ))}
             </div>
 
-            {subChartType === 'rsi' && (
+            {pane === 'rsi' && (
               <span className={`text-[9.5px] font-mono ${isWhite ? 'text-slate-500' : 'text-slate-400'}`}>
                 Oversold &lt; 30 • Overbought &gt; 70
               </span>
@@ -1034,7 +983,7 @@ export function StrategyChartViewer() {
           </div>
 
           <div className="h-[105px] w-full">
-            {subChartType === 'rsi' && (
+            {pane === 'rsi' && (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={chartData} margin={{ top: 5, right: 24, left: 10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={isWhite ? "#f1f5f9" : "#1e293b"} vertical={false} opacity={0.6} />
@@ -1061,7 +1010,17 @@ export function StrategyChartViewer() {
               </ResponsiveContainer>
             )}
 
-            {subChartType === 'volume' && (
+            {ownLine && (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={chartData} margin={{ top: 5, right: 24, left: 10, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={isWhite ? "#f1f5f9" : "#1e293b"} vertical={false} opacity={0.6} />
+                  <YAxis domain={['auto', 'auto']} orientation="right" stroke={isWhite ? "#94a3b8" : "#64748b"} fontSize={9} fontFamily="monospace" tickFormatter={value => String(Number(value.toPrecision(3)))} />
+                  <Line type="linear" dataKey={(point: ChartDataPoint) => point.lines?.[ownLine.key]} stroke={lineColors[lines.indexOf(ownLine) % lineColors.length]} strokeWidth={1.75} dot={false} isAnimationActive={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
+
+            {pane === 'volume' && (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData} margin={{ top: 5, right: 24, left: 10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={isWhite ? "#f1f5f9" : "#1e293b"} vertical={false} opacity={0.6} />
@@ -1085,7 +1044,7 @@ export function StrategyChartViewer() {
               </ResponsiveContainer>
             )}
 
-            {subChartType === 'macd' && (
+            {pane === 'macd' && (
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart data={chartData} margin={{ top: 5, right: 24, left: 10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={isWhite ? "#f1f5f9" : "#1e293b"} vertical={false} opacity={0.6} />
@@ -1121,10 +1080,10 @@ export function StrategyChartViewer() {
         >
           <div className="flex items-center gap-2 text-xs font-mono font-bold">
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className={isWhite ? 'text-slate-800' : 'text-slate-300'}>Live Strategy Execution Blotter</span>
+            <span className={isWhite ? 'text-slate-800' : 'text-slate-300'}>Backtest Trades</span>
             {backtestStats && (
               <span className={`font-normal ${isWhite ? 'text-slate-500' : 'text-slate-500'}`}>
-                ({backtestStats.trades.length} historical trades recorded)
+                ({backtestStats.trades.length} closed trades)
               </span>
             )}
           </div>
@@ -1173,7 +1132,7 @@ export function StrategyChartViewer() {
               </div>
             ) : (
               <div className={`py-4 text-center ${isWhite ? 'text-slate-400' : 'text-slate-500'}`}>
-                No trades triggered yet for current parameters. Build or adjust strategy rules on canvas to generate signals.
+                {backtestIssue ?? (backtestStats ? `The rules made no trades in ${testedPeriod(backtestStats.history)}.` : isSimulating ? 'Loading candles…' : 'Build a strategy for this pair to see its trades here.')}
               </div>
             )}
           </div>

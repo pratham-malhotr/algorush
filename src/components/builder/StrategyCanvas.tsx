@@ -16,6 +16,7 @@ import { Undo, Redo, Trash2, Sparkles, CheckCircle2, AlertTriangle, Wand2, Layou
 import { StrategyPromptStudio } from "./StrategyPromptStudio"
 import { StrategyDiagnosticsModal } from "./StrategyDiagnosticsModal"
 import { StrategyImportExportModal } from "./StrategyImportExportModal"
+import { reachableNodeIds } from "@/lib/builder/strategyGraph"
 import { toast } from "sonner"
 
 const nodeTypes = {
@@ -129,14 +130,13 @@ function CanvasFlow() {
       currentTriggerId = 'start-1'
     }
 
-    // Connect sequential chain for disconnected nodes
+    // Attach only the nodes that the start node cannot reach. Working connections stay as they are.
     const newEdges = [...edges]
-    for (let i = 0; i < updatedNodes.length - 1; i++) {
-      const source = updatedNodes[i].id
-      const target = updatedNodes[i + 1].id
-      if (!newEdges.some(e => e.source === source && e.target === target)) {
-        newEdges.push({ id: `e-${source}-${target}`, source, target, animated: true })
-      }
+    let last = [...updatedNodes].reverse().find(node => reachableNodeIds(updatedNodes, newEdges).has(node.id))?.id ?? currentTriggerId
+    for (const { id } of updatedNodes) {
+      if (reachableNodeIds(updatedNodes, newEdges).has(id)) continue
+      newEdges.push({ id: `e-${last}-${id}`, source: last, target: id, animated: true })
+      last = id
     }
     setNodes(updatedNodes)
     setEdges(newEdges)
@@ -185,12 +185,12 @@ function CanvasFlow() {
           className="hidden sm:inline-block h-7 rounded-lg border border-bg-border bg-bg-base px-2 text-[11px] font-semibold text-text-primary outline-none hover:border-accent-blue transition-colors cursor-pointer"
         >
           <option value="" disabled>✨ Preset DAGs</option>
-          <option value="triple_ema">Triple EMA Confluence</option>
-          <option value="bollinger_squeeze">Bollinger Squeeze Staged TP</option>
-          <option value="basis_arbitrage">Delta-Neutral Basis Arbitrage</option>
-          <option value="pairs_trading">Statistical Pairs Cointegration</option>
-          <option value="volatility_grid">Dynamic Volatility Grid</option>
-          <option value="order_flow">Order Flow Imbalance Scalper</option>
+          <option value="triple_ema">Three-Timeframe Pullback</option>
+          <option value="bollinger_squeeze">Two-Sided Squeeze Breakout</option>
+          <option value="supertrend_reversal">Long/Short Supertrend</option>
+          <option value="zscore_reversion">Z-Score Mean Reversion</option>
+          <option value="volatility_breakout">Volatility Breakout</option>
+          <option value="scored_momentum">Scored Momentum Entry</option>
           <option value="golden_cross">50/200 Golden Cross</option>
           <option value="rsi_oversold">RSI Scalper</option>
         </select>

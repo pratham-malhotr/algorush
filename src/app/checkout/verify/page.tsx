@@ -3,9 +3,8 @@
 import * as React from "react"
 import { motion, AnimatePresence } from "framer-motion"
 import { CheckCircle2, Loader2, ShieldCheck, Activity, Box, Cpu, Bitcoin, ExternalLink, Copy, ArrowRight, Download, Receipt, Sparkles } from "lucide-react"
-import { useRouter, useSearchParams } from "next/navigation"
+import { useSearchParams } from "next/navigation"
 import { useAuthStore } from "@/store/useAuthStore"
-import { MERCHANT_BTC_ADDRESS } from "@/lib/payments/btc"
 import { toast } from "sonner"
 import Link from "next/link"
 
@@ -14,86 +13,64 @@ const VERIFICATION_STEPS = [
     id: 1, 
     title: "Mempool Broadcast", 
     label: "Scanning Bitcoin peer-to-peer mempool for transaction broadcast...", 
-    duration: 1800, 
     icon: Activity 
   },
   { 
     id: 2, 
     title: "Cryptographic Validation", 
     label: "Validating UTXO signatures and miner fee allocations...", 
-    duration: 2200, 
     icon: Cpu 
   },
   { 
     id: 3, 
     title: "Block Inclusion", 
-    label: "Block #890420 mined. Cryptographic confirmation verified (1/3)...", 
-    duration: 2500, 
+    label: "Waiting for the transaction to be included in a block...", 
     icon: Box 
   },
   { 
     id: 4, 
     title: "VIP Account Activation", 
-    label: "On-chain settlement confirmed. Upgrading account to PRO VIP...", 
-    duration: 1400, 
+    label: "Upgrading account to PRO VIP once settlement is confirmed...", 
     icon: ShieldCheck 
   },
 ]
 
 function CheckoutVerifyContent() {
-  const router = useRouter()
   const searchParams = useSearchParams()
-  const { setPlan, recordPayment } = useAuthStore()
+  const refresh = useAuthStore(state => state.refresh)
+  const [failure, setFailure] = React.useState<string | null>(null)
 
-  const orderId = searchParams.get('orderId') || `INV-BTC-${Date.now().toString(36).toUpperCase()}`
-  const plan = searchParams.get('plan') || 'PRO'
+  const orderId = searchParams.get('orderId') || 'Not provided'
   const amountUSD = parseFloat(searchParams.get('amountUSD') || '59')
   const amountBTC = parseFloat(searchParams.get('amountBTC') || '0.000874')
   const initialTxHash = searchParams.get('txHash') !== 'pending' ? searchParams.get('txHash') : null
-  const [txHash] = React.useState(initialTxHash || '4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b')
+  const txHash = initialTxHash || ''
 
   const [currentStep, setCurrentStep] = React.useState(0)
   const [isComplete, setIsComplete] = React.useState(false)
   const [copiedTx, setCopiedTx] = React.useState(false)
 
+  // Only the server can confirm a payment or change a plan.
   React.useEffect(() => {
-    let timeoutId: NodeJS.Timeout
-    let isCancelled = false
-    
-    const runPipeline = async () => {
-      for (let i = 0; i < VERIFICATION_STEPS.length; i++) {
-        if (isCancelled) return
-        setCurrentStep(i)
-        await new Promise(resolve => {
-          timeoutId = setTimeout(resolve, VERIFICATION_STEPS[i].duration)
-        })
-      }
-      
-      if (!isCancelled) {
+    const controller = new AbortController()
+    fetch('/api/payments/verify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderId, txHash }), signal: controller.signal,
+    })
+      .then(async response => {
+        const data = await response.json()
+        if (controller.signal.aborted) return
+        if (!response.ok || data.success !== true) throw new Error(data.error)
+        setCurrentStep(VERIFICATION_STEPS.length)
         setIsComplete(true)
-        
-        // Upgrade account in persistent auth store
-        recordPayment({
-          invoiceId: orderId,
-          plan,
-          amountUSD,
-          amountBTC,
-          txHash,
-          timestamp: Date.now(),
-          walletAddress: MERCHANT_BTC_ADDRESS
-        })
-        setPlan('Pro')
+        void refresh()
         toast.success("🎉 Payment verified! Your PRO VIP account is now active.")
-      }
-    }
-
-    runPipeline()
-
-    return () => {
-      isCancelled = true
-      clearTimeout(timeoutId)
-    }
-  }, [orderId, plan, amountUSD, amountBTC, txHash, recordPayment, setPlan])
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) setFailure((error instanceof Error && error.message) || 'The payment could not be verified.')
+      })
+    return () => controller.abort()
+  }, [orderId, txHash, refresh])
 
   const copyTxHash = () => {
     navigator.clipboard.writeText(txHash)
@@ -137,8 +114,8 @@ function CheckoutVerifyContent() {
                 ) : (
                   <motion.div
                     key="loading"
-                    animate={{ rotate: 360 }}
-                    transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
+                    animate={{ rotate: failure ? 0 : 360 }}
+                    transition={failure ? { duration: 0 } : { duration: 2, repeat: Infinity, ease: "linear" }}
                     className="text-amber-500"
                   >
                     <Bitcoin className="h-10 w-10" />
@@ -148,12 +125,12 @@ function CheckoutVerifyContent() {
             </div>
             
             <h1 className="text-2xl font-extrabold text-text-primary mb-2">
-              {isComplete ? "Bitcoin Payment Confirmed!" : "Verifying Bitcoin Transaction"}
+              {isComplete ? "Bitcoin Payment Confirmed!" : failure ? "Payment Not Verified" : "Verifying Bitcoin Transaction"}
             </h1>
             <p className="text-text-secondary text-xs max-w-md mx-auto">
               {isComplete 
                 ? "Your Bitcoin transaction has settled on-chain and your PRO VIP account has been successfully provisioned." 
-                : "Monitoring the Bitcoin network mempool and block confirmations for direct settlement."}
+                : failure ?? "Monitoring the Bitcoin network mempool and block confirmations for direct settlement."}
             </p>
           </div>
 
@@ -167,14 +144,10 @@ function CheckoutVerifyContent() {
               <span className="text-text-tertiary uppercase font-bold text-[10px]">Settlement Amount</span>
               <span className="font-mono font-bold text-amber-500">{amountBTC} BTC <span className="text-text-secondary font-normal">(${amountUSD}.00 USD)</span></span>
             </div>
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-text-tertiary uppercase font-bold text-[10px]">Merchant Wallet</span>
-              <span className="font-mono text-text-secondary text-[11px] truncate max-w-[240px]">{MERCHANT_BTC_ADDRESS}</span>
-            </div>
             <div className="flex items-center justify-between text-xs pt-1 border-t border-bg-border/60">
               <span className="text-text-tertiary uppercase font-bold text-[10px]">TxID / Hash</span>
               <div className="flex items-center gap-1.5">
-                <span className="font-mono text-text-primary text-[11px] truncate max-w-[180px]">{txHash.substring(0, 16)}...{txHash.substring(txHash.length - 8)}</span>
+                <span className="font-mono text-text-primary text-[11px] truncate max-w-[180px]">{txHash ? `${txHash.substring(0, 16)}...${txHash.substring(txHash.length - 8)}` : 'Not provided'}</span>
                 <button onClick={copyTxHash} className="text-text-tertiary hover:text-text-primary p-0.5">
                   <Copy className="h-3 w-3" />
                 </button>
@@ -186,7 +159,7 @@ function CheckoutVerifyContent() {
           <div className="space-y-4 mb-8">
             {VERIFICATION_STEPS.map((step, idx) => {
               const isPast = currentStep > idx
-              const isCurrent = currentStep === idx && !isComplete
+              const isCurrent = currentStep === idx && !isComplete && !failure
               const StepIcon = step.icon
               
               return (
@@ -276,7 +249,7 @@ function CheckoutVerifyContent() {
                 <span>Print Official Payment Receipt</span>
               </button>
             </motion.div>
-          ) : (
+          ) : !failure && (
             <div className="flex items-center justify-center gap-2 text-[11px] font-semibold text-text-tertiary">
               <Loader2 className="h-3 w-3 animate-spin text-amber-500" />
               <span>Awaiting final block broadcast validation...</span>

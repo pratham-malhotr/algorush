@@ -4,34 +4,31 @@ import * as React from "react"
 import { Handle, Position } from "reactflow"
 import { X, ShieldAlert, ShieldCheck, TrendingDown, TrendingUp, AlertTriangle, Lock } from "lucide-react"
 import { useBuilderStore } from "@/store/useBuilderStore"
+import { riskDistances } from "@/lib/builder/strategyGraph"
+import type { RiskParameters } from "@/lib/types/strategy"
 
 export function RiskNode({ id, data, selected }: { id: string; data: any; selected?: boolean }) {
-  const setNodes = useBuilderStore((state) => state.setNodes)
-  const setEdges = useBuilderStore((state) => state.setEdges)
+  const removeNodes = useBuilderStore((state) => state.removeNodes)
 
   const onDelete = (e: React.MouseEvent) => {
     e.stopPropagation()
-    setNodes((nds) => nds.filter((node) => node.id !== id))
-    setEdges((eds) => eds.filter((edge) => edge.source !== id && edge.target !== id))
+    removeNodes([id])
   }
 
-  const risk = data.dslRisk || {
-    stopLossPercentage: 2.5,
-    takeProfitPercentage: 6.0,
-    trailingStopPercentage: 1.5,
-    leverage: 10
-  }
-
-  const sl = risk.stopLossPercentage ?? 2.5
-  const tp = risk.takeProfitPercentage ?? 6.0
-  const trail = risk.trailingStopPercentage
+  const risk: RiskParameters = data.dslRisk || {}
+  const { stop, target, trailing, ratio } = riskDistances(risk)
+  const sl = risk.stopLossPercentage
   const maxDD = risk.maxDailyDrawdownPct
-  const leverage = risk.leverage ?? 10
+  const actionLeverage = useBuilderStore((state) => state.strategyDSL?.action.leverage)
+  const leverage = actionLeverage ?? risk.leverage ?? 1
 
   // Calculate risk-reward ratio
-  const rrRatio = sl > 0 ? (tp / sl).toFixed(1) : '2.0'
-  const estLiquidationPct = leverage > 1 ? (100 / leverage) * 0.9 : 100
-  const safetyBuffer = (estLiquidationPct / Math.max(sl, 1)).toFixed(1)
+  const rrRatio = ratio ? `1:${ratio.toFixed(1)}` : '—'
+  const stopShare = 100 / (1 + (ratio ?? 1))
+  const slWidth = stop ? Math.min(50, Math.max(20, stopShare)) : 0
+  const tpWidth = target ? Math.min(80, Math.max(50, 100 - stopShare)) : 0
+  const estLiquidationPct = leverage > 1 ? 100 / leverage : undefined
+  const safetyBuffer = sl && estLiquidationPct ? `~${(estLiquidationPct / sl).toFixed(1)}x SL` : '—'
 
   return (
     <div 
@@ -72,7 +69,7 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
         </div>
 
         <span className="text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-          R:R 1:{rrRatio}
+          R:R {rrRatio}
         </span>
       </div>
 
@@ -82,7 +79,7 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
           {data.label || "Dynamic Risk & Liquidation Guard"}
         </h4>
         <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono text-slate-400">
-          <span>Position Armor: <span className="text-emerald-400 font-bold">Hard Stop Enabled</span></span>
+          <span>Position Armor: <span className="text-emerald-400 font-bold">{stop ? 'Hard Stop Enabled' : 'Hard Stop —'}</span></span>
         </div>
       </div>
 
@@ -91,11 +88,11 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
         <div className="flex items-center justify-between text-[9px] font-mono mb-1.5">
           <span className="text-rose-600 font-bold flex items-center gap-0.5">
             <TrendingDown className="h-2.5 w-2.5" />
-            Stop Loss -{sl}%
+            Stop Loss {stop ? sl ? `-${stop}` : stop : '—'}
           </span>
           <span className="text-slate-600">Entry: <span className="text-slate-900 font-bold">0.0%</span></span>
           <span className="text-emerald-600 font-bold flex items-center gap-0.5">
-            Take Profit +{tp}%
+            Take Profit {target ? risk.takeProfitPercentage ? `+${target}` : target : '—'}
             <TrendingUp className="h-2.5 w-2.5" />
           </span>
         </div>
@@ -105,22 +102,22 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
           {/* Risk Red Zone */}
           <div 
             className="h-full rounded-l-full bg-gradient-to-r from-rose-600 to-rose-400 shadow-xs"
-            style={{ width: `${Math.min(50, Math.max(20, (sl / (sl + tp)) * 100))}%` }}
+            style={{ width: `${slWidth}%` }}
           />
           {/* Neutral Divider */}
           <div className="h-4 w-1 bg-slate-700 rounded-full shadow-xs" />
           {/* Reward Green Zone */}
           <div 
             className="h-full rounded-r-full bg-gradient-to-r from-emerald-500 to-teal-500 shadow-xs"
-            style={{ width: `${Math.min(80, Math.max(50, (tp / (sl + tp)) * 100))}%` }}
+            style={{ width: `${tpWidth}%` }}
           />
         </div>
 
         {/* Micro Badges inside visualizer */}
         <div className="mt-2 flex flex-wrap gap-1.5 text-[9.5px] font-mono">
-          {trail && (
+          {trailing && (
             <span className="rounded bg-blue-50 border border-blue-200 text-blue-700 px-1.5 py-0.5 font-bold">
-              Trail: {trail}%
+              Trail: {trailing}
             </span>
           )}
           {maxDD && (
@@ -129,7 +126,7 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
             </span>
           )}
           <span className="rounded bg-slate-100 border border-slate-200 text-slate-700 px-1.5 py-0.5 font-bold">
-            Buffer: ~{safetyBuffer}x SL
+            Buffer: {safetyBuffer}
           </span>
         </div>
       </div>
@@ -138,11 +135,11 @@ export function RiskNode({ id, data, selected }: { id: string; data: any; select
       <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[10px] font-mono">
         <div className="flex items-center gap-1 text-slate-400">
           <ShieldCheck className="h-3 w-3 text-emerald-400" />
-          <span>Liq Distance: <span className="text-amber-400 font-bold">~{estLiquidationPct.toFixed(1)}%</span></span>
+          <span>Liq Distance: <span className="text-amber-400 font-bold">{estLiquidationPct ? `~${estLiquidationPct.toFixed(1)}%` : 'No leverage'}</span></span>
         </div>
         <span className="text-emerald-400 font-bold flex items-center gap-1">
           <Lock className="h-3 w-3" />
-          Audited
+          {leverage}x
         </span>
       </div>
 

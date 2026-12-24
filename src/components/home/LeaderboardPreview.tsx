@@ -6,7 +6,7 @@ import { Crown, Medal, ArrowRight, TrendingUp, ShieldCheck } from "lucide-react"
 const TOP_TRADERS = [
   {
     rank: 1,
-    username: "Alex_QuantAlpha",
+    username: "Example Trader 1",
     strategy: "Apex Volatility Reversion",
     return: "+38.4%",
     winRate: "64.8%",
@@ -18,7 +18,7 @@ const TOP_TRADERS = [
   },
   {
     rank: 2,
-    username: "Elena_Derivatives",
+    username: "Example Trader 2",
     strategy: "Spot-Futures Basis Scanner",
     return: "+29.6%",
     winRate: "61.2%",
@@ -30,7 +30,7 @@ const TOP_TRADERS = [
   },
   {
     rank: 3,
-    username: "Marcus_GridLab",
+    username: "Example Trader 3",
     strategy: "Adaptive Dynamic Grid",
     return: "+24.8%",
     winRate: "58.5%",
@@ -51,13 +51,13 @@ export function LeaderboardPreview() {
           <div>
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 text-xs font-bold uppercase tracking-wider mb-2">
               <TrendingUp className="h-3.5 w-3.5" />
-              <span>Verified 30-Day Performance</span>
+              <span>Example Data</span>
             </div>
             <h2 className="text-3xl lg:text-4xl font-extrabold text-text-primary tracking-tight">
-              Top Algorithmic Strategies This Month
+              What the Leaderboard Will Look Like
             </h2>
             <p className="text-sm text-text-secondary mt-1">
-              Audited live execution records from verified trader APIs and paper sandbox portfolios.
+              These traders and results are made-up examples. Real rankings will appear once users take part.
             </p>
           </div>
 
@@ -79,7 +79,7 @@ export function LeaderboardPreview() {
                 <div className="mb-5 flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <div className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-bg-elevated font-black text-sm text-text-primary border border-bg-border">
-                      {trader.username.slice(0, 2).toUpperCase()}
+                      {`E${trader.rank}`}
                     </div>
                     <div>
                       <span className="font-bold text-sm text-text-primary block">{trader.username}</span>
@@ -111,7 +111,7 @@ export function LeaderboardPreview() {
 
               <Link href="/leaderboard" className="w-full">
                 <Button variant="ghost" className="w-full border border-bg-border bg-bg-surface hover:bg-bg-elevated text-xs font-bold text-text-primary transition-all">
-                  Inspect Strategy Logic & Copy
+                  View Example
                 </Button>
               </Link>
             </div>

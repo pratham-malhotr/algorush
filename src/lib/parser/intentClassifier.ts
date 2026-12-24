@@ -10,6 +10,9 @@
  *    simulation commands, and active strategy mutations ("change leverage to 10x").
  */
 
+import { normalizeRequest, timePattern } from './language';
+import { getMarkets } from './settings';
+
 export type UserIntentType = 'CONVERSATIONAL' | 'STRATEGY_BUILD';
 
 export interface IntentClassificationResult {
@@ -88,7 +91,7 @@ export function isAnaphoricBuildRequest(text: string): boolean {
     /^(can\s*you|could\s*you|would\s*you)\s+(build|create|make)\b/i.test(norm);
   if (isQuestionOrInquiry) return false;
 
-  const anaphoricRegex = /^(yes\s*,?\s*)?(build|create|generate|make|deploy|compile|synthesize|assemble)\s+(this|it|that|the|this\s*one)\b/i;
+  const anaphoricRegex = /^(yes\s*,?\s*)?(build|create|generate|make|deploy|compile|synthesize|assemble)\s+(this|it|that|this\s*one|the\s+(?:strategy|bot|one|same))\s*(?:one|now|please|strategy|strat|bot|algo|system|for\s+me)?[.!]*$/i;
   const anaphoricStrategyRegex = /\b(build|create|make|generate|deploy|synthesize)\s+(this|that)\s+(strategy|strat|bot|algo|system)\b/i;
   const proceedRegex = /^(yes\s*,?\s*)?(build\s+it|create\s+it|make\s+it|go\s+ahead(\s+and\s+build\s+it)?|proceed(\s+with\s+(this|the\s+strategy))?|lets\s+do\s+it|let's\s+do\s+it|do\s+it)\b/i;
   
@@ -419,5 +422,41 @@ export function isExplicitStrategyIntent(
   text: string,
   chatHistory?: Array<{ role: string; content: string }>
 ): boolean {
-  return classifyUserIntent(text, chatHistory).intent === 'STRATEGY_BUILD';
+  return isBuildRequest(text) || (!isQuestion(text) && classifyUserIntent(text, chatHistory).intent === 'STRATEGY_BUILD');
+}
+
+const strategyNoun = /\b(?:strategy|strategies|bot|bots|algo|algorithm|system|setup|scalper)\b/;
+const buildVerb = /\b(?:build|create|generate|make|design|develop|code|formulate|assemble|construct|give me|write|draft|propose|deploy|set ?up|want|need|suggest|recommend)\b/;
+const styleWord = /\b(?:scalp\w*|momentum|mean[- ]?reversion|trend[- ]?follow\w*|breakouts?|turtle|swing|squeeze|divergence|pull ?backs?|supertrend|ichimoku|reversal|grid|martingale|dca|arbitrage|donchian|vwap|crossover|buy the dip)\b/;
+const greeting = /^(?:(?:hi|hello|hey|yo|hola|namaste|bhai|bro|ok|okay|please|pls)\b[\s,!.]*)+/;
+
+/** A question to answer in conversation rather than a strategy to build. */
+export function isQuestion(raw: string): boolean {
+  const text = normalizeRequest(raw).replace(greeting, '');
+  if (/^(?:can|could|would|will) (?:you|u|we) (?:please )?(?:build|create|make|design|generate|write|give|code|set|add|change|remove|also)\b/.test(text)) return false;
+  if (/^(?:how|what) about (?:an? |some )/.test(text) && strategyNoun.test(text)) return false;
+  // "When RSI is above 70, sell" is an instruction, while "when should I sell" asks for advice.
+  if (/^(?:when|if)\b/.test(text)) return /^(?:when|if) (?:should|does|do|did|is it|will|can|to)\b/.test(text);
+  if (/^(?:do|does) not (?:buy|sell|trade|enter|short|long|go)\b/.test(text)) return false;
+  if (/^(?:what|whats|what's|why|how|which|who|where|should|shall|does|do|did|is|are|am|was|can|could|would|will|explain|compare|teach|tell|describe|define|difference|meaning|search|find|lookup|browse|list|show me)\b/.test(text)) return true;
+  if (/\b(?:kya|kaise|kyun|kyu|kyon|matlab|samjhao|samjha do)\b/.test(text) && !/\b(?:build|buy)\b/.test(text)) return true;
+  return /\?\s*$/.test(text) && !(buildVerb.test(text) && strategyNoun.test(text)) && !/\b(?:buy|sell|long|short)\b.*\b(?:when|if)\b/.test(text);
+}
+
+/** True when the message describes or asks for a strategy, however loosely it is worded. */
+export function isBuildRequest(raw: string): boolean {
+  if (isQuestion(raw)) return false;
+  const text = normalizeRequest(raw).replace(greeting, '');
+  const market = getMarkets(text).length > 0;
+  const rule = /\b(?:when|if|once|whenever|above|below|over|under|cross\w*|breaks?|oversold|overbought|dips?|after \d+)\b|[<>]/.test(text);
+  if (/\b(?:buys?|sells?|longs?|shorts?|enters?|exits?|close|cover|get out)\b/.test(text) && rule) return true;
+  if (market && /\btrade\b/.test(text) && /\b(?:when|if|whenever)\b/.test(text)) return true;
+  if (strategyNoun.test(text) && (buildVerb.test(text) || market || styleWord.test(text))) return true;
+  if (market && buildVerb.test(text) && /\b(?:something|anything|one|money|profits?)\b/.test(text)) return true;
+  if (market && styleWord.test(text)) return true;
+  // A market plus any two things only a strategy needs is a request, even without a verb such as "build".
+  const parts = [new RegExp(timePattern), /\b(?:rsi|macd|ema|sma|adx|atr|cci|mfi|vwap|psar|bollinger|keltner|stoch\w*|williams|volume)\b/, /[<>]|\b(?:cross\w*|above|below|oversold|overbought)\b/,
+    /\b(?:stop|sl|tp|take profit|target|trail\w*|risk|leverage)\b/, /\b(?:both (?:ways|directions|sides)|longs?|shorts?)\b/, /\b(?:want|catch|fade|ride|skip|avoid|trade|scalp|enter|entry)\b/, /\b(?:trends?|sideways|fake ?outs?|momentum|reversals?|mean)\b/]
+  if (market && parts.filter(part => part.test(text)).length >= (parts[0].test(text) ? 2 : 3)) return true;
+  return market && /^(?:(?:i )?(?:want|need|wanna)|give me|something|anything|(?:go )?(?:long|short)|buy|sell)\b/.test(text);
 }

@@ -2,9 +2,10 @@
 
 import * as React from "react"
 import { X, Layers, Sliders, Zap, ShieldCheck, TrendingUp, AlertTriangle, ArrowRight, BarChart2, CheckCircle2, RefreshCw } from "lucide-react"
-import { SpatialArbitrageOpportunity, calculateVwapSlippage } from "@/lib/arbitrage/radarEngine"
+import { SpatialArbitrageOpportunity, calculateVwapSlippage, formatProfit, formatRoi } from "@/lib/arbitrage/radarEngine"
 import { usePaperTradingStore } from "@/store/usePaperTradingStore"
 import { toast } from "sonner"
+import { useOrderBooks } from "./useOrderBooks"
 
 interface OrderBookLadderModalProps {
   arb: SpatialArbitrageOpportunity | null;
@@ -17,77 +18,19 @@ export function OrderBookLadderModal({ arb, isOpen, onClose }: OrderBookLadderMo
 
   const [capitalUsdt, setCapitalUsdt] = React.useState<number>(25000)
   const [isDeploying, setIsDeploying] = React.useState(false)
-  const [liveDepth, setLiveDepth] = React.useState<{
-    buyAsks: { price: number; quantity: number; totalUsdt: number }[];
-    sellBids: { price: number; quantity: number; totalUsdt: number }[];
-    isLiveL2: boolean;
-  } | null>(null)
-  const [isLoadingDepth, setIsLoadingDepth] = React.useState(false)
-
-  // Fetch real live L2 order book depth directly from the exchanges
-  React.useEffect(() => {
-    if (!arb || !isOpen) {
-      setLiveDepth(null)
-      return
-    }
-
-    let isMounted = true
-    setIsLoadingDepth(true)
-
-    fetch(`/api/arbitrage/depth?symbol=${encodeURIComponent(arb.symbol)}&buyExchange=${encodeURIComponent(arb.buyExchange)}&sellExchange=${encodeURIComponent(arb.sellExchange)}`)
-      .then(r => r.json())
-      .then(data => {
-        if (!isMounted) return
-        if (data.success && data.buyVenue?.asks?.length > 0 && data.sellVenue?.bids?.length > 0) {
-          setLiveDepth({
-            buyAsks: data.buyVenue.asks,
-            sellBids: data.sellVenue.bids,
-            isLiveL2: true
-          })
-        }
-      })
-      .catch(err => {
-        console.error("Failed to fetch live L2 depth:", err)
-      })
-      .finally(() => {
-        if (isMounted) setIsLoadingDepth(false)
-      })
-
-    return () => {
-      isMounted = false
-    }
-  }, [arb, isOpen])
+  const { depth: liveDepth, isLoading: isLoadingDepth } = useOrderBooks(arb, isOpen)
 
   if (!isOpen || !arb) return null
 
-  const simResult = calculateVwapSlippage(arb, capitalUsdt)
+  const simResult = calculateVwapSlippage(arb, capitalUsdt, 'RETAIL', true, liveDepth)
+  const net = formatProfit(simResult.netPnLUsdt)
 
-  const handleDeployBot = async () => {
-    setIsDeploying(true)
-    await new Promise((r) => setTimeout(r, 700))
-
-    try {
-      deployStrategy({
-        name: `L2 Arbitrage Bot: ${arb.pair} ($${capitalUsdt.toLocaleString()})`,
-        description: `Level-2 VWAP protected arbitrage worker on ${arb.buyExchange} ➔ ${arb.sellExchange}`,
-        instruments: [{ symbol: arb.pair, assetClass: "CRYPTO" }],
-        action: { type: "BUY", quantityType: "PERCENT_OF_ACCOUNT", quantityValue: 50 },
-        entryConditions: [],
-        exitConditions: [],
-        riskParameters: { stopLossPercentage: 1.0, takeProfitPercentage: 2.0 }
-      })
-
-      toast.success(`🚀 Deployed L2 Arbitrage Bot ($${capitalUsdt.toLocaleString()})! Projected Net PnL: +$${simResult.netPnLUsdt}`)
-      onClose()
-    } catch (e: any) {
-      toast.error("Deployment failed: " + e.message)
-    } finally {
-      setIsDeploying(false)
-    }
+  const handleDeployBot = () => {
+    toast.info('Automated arbitrage bots are not available yet. Use the simulated fill on the radar to try this size.')
   }
 
-  const displayBuyAsks = liveDepth?.buyAsks && liveDepth.buyAsks.length > 0 ? liveDepth.buyAsks : arb.buyOrderBook.asks
-  const displaySellBids = liveDepth?.sellBids && liveDepth.sellBids.length > 0 ? liveDepth.sellBids : arb.sellOrderBook.bids
+  const displayBuyAsks = liveDepth?.asks ?? arb.buyOrderBook.asks
+  const displaySellBids = liveDepth?.bids ?? arb.sellOrderBook.bids
 
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md animate-in fade-in duration-200">
@@ -161,9 +104,9 @@ export function OrderBookLadderModal({ arb, isOpen, onClose }: OrderBookLadderMo
             </div>
 
             <div className="rounded-xl border border-accent-green/30 bg-accent-green/10 p-3.5 space-y-1">
-              <span className="text-[10.5px] font-bold uppercase text-accent-green block">Net Realized PnL</span>
-              <span className="font-mono text-lg font-bold text-accent-green">+${simResult.netPnLUsdt} USDT</span>
-              <span className="text-[10px] text-accent-green/80 font-bold block">+{simResult.netReturnPct}% Return</span>
+              <span className="text-[10.5px] font-bold uppercase text-accent-green block">Estimated Net PnL</span>
+              <span className={`font-mono text-lg font-bold ${net.colorClass}`}>{net.text}</span>
+              <span className={`text-[10px] font-bold block ${net.colorClass}`}>{formatRoi(simResult.netReturnPct).text} Return</span>
             </div>
           </div>
 
@@ -171,7 +114,7 @@ export function OrderBookLadderModal({ arb, isOpen, onClose }: OrderBookLadderMo
           <div className="flex items-center justify-between px-1">
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-text-primary">Direct Exchange Order Books (Top Levels)</span>
-              {liveDepth?.isLiveL2 ? (
+              {liveDepth ? (
                 <span className="flex items-center gap-1.5 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 px-2.5 py-0.5 text-[10.5px] font-bold font-mono">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
                   Verified Live Exchange Depth ({displayBuyAsks.length} Levels)
@@ -183,11 +126,11 @@ export function OrderBookLadderModal({ arb, isOpen, onClose }: OrderBookLadderMo
                 </span>
               ) : (
                 <span className="rounded-full bg-bg-elevated text-text-tertiary border border-bg-border px-2.5 py-0.5 text-[10.5px] font-bold font-mono">
-                  Orderbook Depth
+                  Top-of-book snapshot
                 </span>
               )}
             </div>
-            <span className="text-[11px] font-mono text-text-tertiary">Real Execution Spread</span>
+            <span className="text-[11px] font-mono text-text-tertiary">Observed Quote Spread</span>
           </div>
 
           <div className="grid grid-cols-2 gap-4">
@@ -249,7 +192,7 @@ export function OrderBookLadderModal({ arb, isOpen, onClose }: OrderBookLadderMo
         <div className="flex items-center justify-between border-t border-bg-border bg-bg-base px-6 py-4">
           <div className="flex items-center gap-2 text-[12px] text-text-tertiary">
             <ShieldCheck className="h-4 w-4 text-accent-green" />
-            <span>Sub-Second Execution • Zero Frontrunning Guarantee</span>
+            <span>Simulation only. No orders are sent.</span>
           </div>
 
           <div className="flex items-center gap-3">

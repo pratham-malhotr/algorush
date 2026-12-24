@@ -60,7 +60,7 @@ export function Footer() {
           </p>
           <div className="flex items-center gap-2 rounded-full border border-[#166534] bg-[#052E16] px-3 py-1 text-[12px] font-semibold text-accent-green">
             <ShieldCheck className="h-4 w-4" />
-            Audited by CertiK
+            Read-Only Exchange Access
           </div>
         </div>
       </div>

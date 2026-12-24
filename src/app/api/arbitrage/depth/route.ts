@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { formatPricePrecision } from '@/lib/arbitrage/radarEngine';
+import { limited, limits } from '@/lib/server/rateLimit'
 
 export const dynamic = 'force-dynamic';
 
@@ -21,7 +22,7 @@ async function fetchVenueDepth(exchange: string, baseSym: string): Promise<Venue
 
   try {
     if (exchange === 'Binance') {
-      const res = await fetch(`https://api.binance.com/api/v3/depth?symbol=${pairUsdt}&limit=10`, {
+      const res = await fetch(`https://data-api.binance.vision/api/v3/depth?symbol=${pairUsdt}&limit=10`, {
         headers: { 'User-Agent': 'AlgoRush/1.0' },
         signal: AbortSignal.timeout(3500)
       });
@@ -139,42 +140,22 @@ async function fetchVenueDepth(exchange: string, baseSym: string): Promise<Venue
     console.error(`[API /api/arbitrage/depth] Error fetching depth for ${exchange} ${sym}:`, err);
   }
 
-  // Fallback: Query Binance or Bybit depth as reliable anchor if specific secondary venue times out
-  try {
-    const fallbackRes = await fetch(`https://api.binance.com/api/v3/depth?symbol=${pairUsdt}&limit=5`, {
-      headers: { 'User-Agent': 'AlgoRush/1.0' },
-      signal: AbortSignal.timeout(2500)
-    });
-    if (fallbackRes.ok) {
-      const data = await fallbackRes.json();
-      return {
-        exchange: `${exchange}`,
-        asks: (data.asks || []).slice(0, 5).map(([p, q]: [string, string]) => {
-          const price = formatPricePrecision(parseFloat(p));
-          const quantity = parseFloat(parseFloat(q).toFixed(4));
-          return { price, quantity, totalUsdt: +(price * quantity).toFixed(2) };
-        }),
-        bids: (data.bids || []).slice(0, 5).map(([p, q]: [string, string]) => {
-          const price = formatPricePrecision(parseFloat(p));
-          const quantity = parseFloat(parseFloat(q).toFixed(4));
-          return { price, quantity, totalUsdt: +(price * quantity).toFixed(2) };
-        })
-      };
-    }
-  } catch (e) {
-    // ignore
-  }
-
   return { exchange, asks: [], bids: [] };
 }
 
 export async function GET(request: NextRequest) {
+  const denied = await limited(request, limits.market)
+  if (denied) return denied
   const { searchParams } = new URL(request.url);
   const rawSymbol = searchParams.get('symbol') || 'BTC';
   const buyExchange = searchParams.get('buyExchange') || 'Binance';
   const sellExchange = searchParams.get('sellExchange') || 'Bybit';
 
   const baseSym = rawSymbol.split('/')[0].split('-')[0].toUpperCase();
+
+  if (!/^[A-Z0-9]{1,15}$/.test(baseSym) || (rawSymbol.includes('/') && !rawSymbol.toUpperCase().endsWith('/USDT'))) {
+    return NextResponse.json({ success: false, error: 'Expected a USDT spot pair.' }, { status: 400 });
+  }
 
   const [buyVenueDepth, sellVenueDepth] = await Promise.all([
     fetchVenueDepth(buyExchange, baseSym),

@@ -4,7 +4,6 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { Button } from '@/components/ui/button';
 import { Check, Bitcoin, ShieldCheck, Receipt, ExternalLink } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { MERCHANT_BTC_ADDRESS } from '@/lib/payments/btc';
 import Link from 'next/link';
 
 const plans = [
@@ -12,22 +11,22 @@ const plans = [
     name: 'Free',
     price: '$0',
     description: 'Perfect for learning and paper trading.',
-    features: ['Paper Trading Sandbox', '1 Active Strategy', 'Daily EOD Data Backtesting', 'Community Support'],
+    features: ['Text to strategy', 'Backtests on real candles', '20 running paper strategies', '5 testnet strategies'],
     planType: 'Free'
   },
   {
     name: 'Pro VIP',
     price: '$59/mo',
-    description: 'For serious quant traders automating real capital.',
-    features: ['Live Broker Execution', '10 Active Live Strategies', 'Intraday & 10min Continuous Backtests', 'Sub-Second Order Routing', 'Priority Email & Telegram Support'],
+    description: 'For live trading, once it opens.',
+    features: ['Planned: live spot trading', 'Planned: 10 live strategies', 'Planned: trade alerts', 'Planned: email support'],
     planType: 'Pro',
     isPopular: true
   },
   {
     name: 'Enterprise',
     price: '$149/mo',
-    description: 'For funds and institutional quant traders.',
-    features: ['Unlimited Live Strategies', 'Co-Located Dedicated Servers (<5ms)', 'Cross-Exchange Arbitrage API', 'Custom Python Strategy Engine', 'Dedicated Quant Engineer'],
+    description: 'For teams, once live trading opens.',
+    features: ['Planned: unlimited live strategies', 'Planned: public API', 'Planned: team accounts', 'Planned: priority support'],
     planType: 'Enterprise'
   }
 ];
@@ -50,7 +49,7 @@ export default function BillingPage() {
         <div className="text-center mb-10">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-amber-500 text-xs font-bold mb-4">
             <Bitcoin className="h-3.5 w-3.5" />
-            <span>Bitcoin Native Settlement Supported</span>
+            <span>Paid Plans Coming Soon</span>
           </div>
           <h1 className="text-4xl font-extrabold mb-3">Subscription & Billing</h1>
           <p className="text-text-secondary">
@@ -85,7 +84,7 @@ export default function BillingPage() {
 
         <div className="grid md:grid-cols-3 gap-8">
           {plans.map((plan) => {
-            const isCurrent = user?.plan === plan.planType;
+            const isCurrent = (user?.plan ?? 'Free') === plan.planType;
             return (
               <div 
                 key={plan.name} 
@@ -128,23 +127,13 @@ export default function BillingPage() {
                   ) : (
                     <>
                       <Bitcoin className="h-3.5 w-3.5" />
-                      <span>Pay with Bitcoin ({plan.name})</span>
+                      <span>Coming Soon</span>
                     </>
                   )}
                 </Button>
               </div>
             );
           })}
-        </div>
-
-        {/* Merchant Wallet Info Footer */}
-        <div className="mt-12 p-6 rounded-2xl bg-bg-surface border border-bg-border text-center">
-          <span className="text-[11px] font-bold text-text-tertiary uppercase tracking-wider block mb-1">
-            Official Merchant Bitcoin Settlement Wallet
-          </span>
-          <code className="font-mono text-xs font-bold text-amber-500 bg-bg-base px-3 py-1.5 rounded-lg border border-bg-border inline-block select-all">
-            {MERCHANT_BTC_ADDRESS}
-          </code>
         </div>
       </div>
     </div>

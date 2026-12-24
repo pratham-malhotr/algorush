@@ -4,6 +4,8 @@ import * as React from "react"
 import { Handle, Position } from "reactflow"
 import { X, Clock, Activity, Zap, TrendingUp, TrendingDown, Sliders } from "lucide-react"
 import { useBuilderStore } from "@/store/useBuilderStore"
+import { comparatorLabels, conditionRole, conditionRoleLabel, indicatorLabel } from "@/lib/builder/strategyGraph"
+import type { Condition } from "@/lib/types/strategy"
 
 const CATEGORY_CONFIG: Record<string, { 
   badgeBg: string;
@@ -36,86 +38,32 @@ const CATEGORY_CONFIG: Record<string, {
 }
 
 export function ConditionNode({ id, data, selected }: { id: string; data: any; selected?: boolean }) {
-  const CATEGORY_MAP: Record<string, string> = {
-    'technical': 'ENTRY CONDITIONS',
-    'entry': 'ENTRY CONDITIONS',
-    'risk': 'EXIT CONDITIONS',
-    'exit': 'EXIT CONDITIONS',
-  }
-  const normalizedCategory = CATEGORY_MAP[data.category?.toLowerCase()] || data.category || 'ENTRY CONDITIONS'
-  const config = CATEGORY_CONFIG[normalizedCategory] || CATEGORY_CONFIG["ENTRY CONDITIONS"]
+  const role = conditionRole(data.category)
+  const config = CATEGORY_CONFIG[role.includes('EXIT') ? "EXIT CONDITIONS" : "ENTRY CONDITIONS"]
+  const side = useBuilderStore((state) => state.strategyDSL?.action.type)
+  const isTwoSided = useBuilderStore((state) => !!state.strategyDSL?.oppositeSide)
+  const baseTimeframe = useBuilderStore((state) => state.timeframe)
 
-  const setNodes = useBuilderStore((state) => state.setNodes)
-  const setEdges = useBuilderStore((state) => state.setEdges)
+  const removeNodes = useBuilderStore((state) => state.removeNodes)
 
   const onDelete = (e: React.MouseEvent) => {
     e.stopPropagation()
-    setNodes((nds) => nds.filter((node) => node.id !== id))
-    setEdges((eds) => eds.filter((edge) => edge.source !== id && edge.target !== id))
+    removeNodes([id])
   }
 
-  // Format indicator string
-  const formatIndicatorStr = (ind: any) => {
-    if (!ind || !ind.type) return ''
-    const tf = ind.timeframe ? `[${ind.timeframe}] ` : ''
-    const offset = ind.offset ? `[-${ind.offset}]` : ''
-    const period = ind.parameters?.period ? `(${ind.parameters.period})` : ''
-    const mult = ind.parameters?.multiplier ? ` x${ind.parameters.multiplier}` : ''
-    
-    if (ind.parameters?.period && (ind.type === 'EMA' || ind.type === 'SMA' || ind.type === 'WMA' || ind.type === 'HMA')) {
-      return `${tf}${ind.parameters.period} ${ind.type}${offset}`
-    }
-    return `${tf}${ind.type}${period}${mult}${offset}`
-  }
+  const rule: Condition | undefined = data.dslCondition
+  const comparator = rule?.comparator ?? 'GREATER_THAN'
+  const indicatorType = rule?.left?.type ?? 'PRICE'
+  const timeframe = rule?.left?.timeframe || baseTimeframe || '15m'
+  const gate = rule?.required ? 'REQUIRED' : rule?.logicalOperator || 'AND'
+  const leftLabel = rule?.left ? indicatorLabel(rule.left) : 'No rule set'
+  const rightLabel = rule ? typeof rule.right === 'object' ? indicatorLabel(rule.right) : String(rule.right) : 'Select a rule'
+  const displayLabel = rule ? `${leftLabel} ${comparatorLabels[comparator]} ${rightLabel}` : data.label || 'Technical Condition'
 
-  let displayLabel = data.label || 'Technical Condition'
-  let indicatorType = 'EMA'
-  let comparator = 'CROSSES_ABOVE'
-  let timeframe = data.dslCondition?.left?.timeframe || '15m'
-  let gate = data.dslCondition?.logicalOperator || 'AND'
-  let thresholdVal: string | number = 'Threshold'
-
-  if (data.dslCondition) {
-    const { left, comparator: comp, right, logicalOperator } = data.dslCondition
-    comparator = comp || 'CROSSES_ABOVE'
-    indicatorType = left?.type || 'EMA'
-    timeframe = left?.timeframe || timeframe
-    gate = logicalOperator || gate
-
-    const compMap: Record<string, string> = {
-      GREATER_THAN: '>',
-      LESS_THAN: '<',
-      EQUAL: '==',
-      CROSSES_ABOVE: 'Crosses Above',
-      CROSSES_BELOW: 'Crosses Below'
-    }
-
-    const leftStr = formatIndicatorStr(left)
-    let rightStr = ''
-
-    if (typeof right === 'object' && right !== null && right.type) {
-      rightStr = formatIndicatorStr(right)
-      thresholdVal = rightStr
-    } else {
-      rightStr = String(right)
-      thresholdVal = right
-    }
-
-    displayLabel = `${leftStr} ${compMap[comparator] || comparator} ${rightStr}`
-  } else {
-    // Guess indicator from label
-    if (/rsi/i.test(displayLabel)) indicatorType = 'RSI'
-    else if (/macd/i.test(displayLabel)) indicatorType = 'MACD'
-    else if (/bollinger|band/i.test(displayLabel)) indicatorType = 'BOLLINGER'
-    else if (/volume/i.test(displayLabel)) indicatorType = 'VOLUME'
-    else if (/atr/i.test(displayLabel)) indicatorType = 'ATR'
-  }
-
-  const isRsi = indicatorType === 'RSI' || /rsi/i.test(displayLabel)
-  const isBollinger = indicatorType === 'BOLLINGER' || indicatorType === 'BOLLINGER_BANDS' || /bollinger|band/i.test(displayLabel)
-  const isMacd = indicatorType === 'MACD' || /macd/i.test(displayLabel)
-  const isVolume = indicatorType === 'VOLUME' || /volume/i.test(displayLabel)
-  const isCrossover = comparator === 'CROSSES_ABOVE' || comparator === 'CROSSES_BELOW' || /cross/i.test(displayLabel)
+  const isOscillator = /^(?:RSI|STOCH|MFI|WILLIAMS_R|CCI|ADX)/.test(indicatorType) && indicatorType !== 'RSI_DIVERGENCE'
+  const operandTypes = [indicatorType, ...(typeof rule?.right === 'object' ? [rule.right.type] : [])]
+  const isBollinger = operandTypes.some(type => /^(?:BOLLINGER|KELTNER|DONCHIAN)_(?:UPPER|LOWER|MIDDLE|HIGH|LOW)$/.test(type))
+  const isCrossover = comparator.startsWith('CROSSES_') && !isOscillator && !isBollinger
 
   return (
     <div 
@@ -159,7 +107,7 @@ export function ConditionNode({ id, data, selected }: { id: string; data: any; s
             />
           </span>
           <span className={`text-[10px] font-bold uppercase tracking-wider ${config.badgeText}`}>
-            {normalizedCategory.replace(" CONDITIONS", "")} CONDITION
+            {conditionRoleLabel(role, side, isTwoSided)}
           </span>
         </div>
 
@@ -185,7 +133,7 @@ export function ConditionNode({ id, data, selected }: { id: string; data: any; s
           </span>
           <span className="h-1 w-1 rounded-full bg-slate-600" />
           <span className="text-[10px] font-mono text-slate-400">
-            Ref: <span className="text-slate-200">{String(thresholdVal)}</span>
+            Ref: <span className="text-slate-200">{rightLabel}</span>
           </span>
         </div>
       </div>
@@ -193,16 +141,16 @@ export function ConditionNode({ id, data, selected }: { id: string; data: any; s
       {/* ═══ ADVANCED EMBEDDED STRATEGY MICRO-CHART ═══ */}
       <div className="relative mb-2.5 rounded-xl border border-slate-200 bg-white p-2.5 overflow-hidden shadow-xs">
         {/* Crossover Visualizer Chart (EMA, SMA, MACD) */}
-        {isCrossover && !isRsi && (
+        {isCrossover && (
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between text-[9px] font-mono px-1">
               <span className="flex items-center gap-1 text-cyan-600 font-bold">
                 <span className="h-1.5 w-1.5 rounded-full bg-cyan-500" />
-                Fast Signal (20/50)
+                <span className="max-w-[110px] truncate">{leftLabel}</span>
               </span>
               <span className="flex items-center gap-1 text-indigo-600 font-bold">
                 <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" />
-                Baseline (200)
+                <span className="max-w-[110px] truncate">{rightLabel}</span>
               </span>
             </div>
             
@@ -255,20 +203,20 @@ export function ConditionNode({ id, data, selected }: { id: string; data: any; s
             <div className="flex items-center justify-between text-[9px] font-mono px-1 pt-0.5">
               <span className="text-emerald-700 font-bold flex items-center gap-1">
                 <TrendingUp className="h-3 w-3 text-emerald-600" />
-                <span>Golden Cross Confirmed</span>
+                <span>Fires on the {comparator === 'CROSSES_BELOW' ? 'downward' : 'upward'} cross</span>
               </span>
-              <span className="text-slate-500">Spread: <span className="text-slate-900 font-bold">+1.24%</span></span>
+              <span className="text-slate-500">Illustration</span>
             </div>
           </div>
         )}
 
         {/* Oscillator Waveform Chart (RSI, Stochastic) */}
-        {isRsi && (
+        {isOscillator && (
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between text-[9px] font-mono px-1">
-              <span className="text-rose-600 font-bold">OB: 70</span>
-              <span className="text-slate-600">Current: <span className="text-emerald-600 font-bold">28.4</span></span>
-              <span className="text-emerald-600 font-bold">OS: 30</span>
+              <span className="text-rose-600 font-bold">High</span>
+              <span className="text-slate-600">Level: <span className="text-emerald-600 font-bold">{typeof rule?.right === 'object' ? 'indicator' : rightLabel}</span></span>
+              <span className="text-emerald-600 font-bold">Low</span>
             </div>
 
             {/* SVG RSI Oscillator with Zig-Zag Swings and Oversold Sub-Zone */}
@@ -309,9 +257,9 @@ export function ConditionNode({ id, data, selected }: { id: string; data: any; s
             <div className="flex items-center justify-between text-[9px] font-mono px-1 pt-0.5">
               <span className="text-emerald-700 font-bold flex items-center gap-1">
                 <Zap className="h-3 w-3 text-emerald-600" />
-                <span>Oversold Signal Triggered</span>
+                <span className="max-w-[190px] truncate">{comparatorLabels[comparator]} {rightLabel}</span>
               </span>
-              <span className="text-slate-500">Mean Rev Edge: <span className="text-emerald-700 font-bold">+2.8σ</span></span>
+              <span className="text-slate-500">Illustration</span>
             </div>
           </div>
         )}
@@ -321,7 +269,7 @@ export function ConditionNode({ id, data, selected }: { id: string; data: any; s
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between text-[9px] font-mono px-1">
               <span className="text-sky-600 font-bold">Upper Band</span>
-              <span className="text-slate-500 font-medium">20 SMA Mid</span>
+              <span className="text-slate-500 font-medium">Middle</span>
               <span className="text-sky-600 font-bold">Lower Band</span>
             </div>
 
@@ -345,18 +293,18 @@ export function ConditionNode({ id, data, selected }: { id: string; data: any; s
             </svg>
 
             <div className="flex items-center justify-between text-[9px] font-mono px-1 pt-0.5">
-              <span className="text-amber-700 font-bold">Volatility Squeeze: Active</span>
-              <span className="text-slate-500">Bandwidth: <span className="text-slate-900 font-bold">2.4%</span></span>
+              <span className="text-amber-700 font-bold max-w-[190px] truncate">{comparatorLabels[comparator]} {rightLabel}</span>
+              <span className="text-slate-500">Illustration</span>
             </div>
           </div>
         )}
 
         {/* Generic Indicator / Volume / Fallback Chart */}
-        {!isCrossover && !isRsi && !isBollinger && (
+        {!isCrossover && !isOscillator && !isBollinger && (
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between text-[9px] font-mono px-1">
-              <span className="text-cyan-700 font-bold">{indicatorType} Metric</span>
-              <span className="text-slate-500">Threshold: <span className="text-slate-900 font-bold">{String(thresholdVal)}</span></span>
+              <span className="text-cyan-700 font-bold">{indicatorType.replaceAll('_', ' ')}</span>
+              <span className="text-slate-500">Threshold: <span className="text-slate-900 font-bold">{typeof rule?.right === 'object' ? 'indicator' : rightLabel}</span></span>
             </div>
 
             {/* Micro Volume/Volatility Histogram */}
@@ -373,8 +321,8 @@ export function ConditionNode({ id, data, selected }: { id: string; data: any; s
             </div>
 
             <div className="flex items-center justify-between text-[9px] font-mono px-1 pt-0.5">
-              <span className="text-cyan-700 font-bold">Volume Expansion: &gt; 1.5x</span>
-              <span className="text-emerald-700 font-bold">Criteria Met</span>
+              <span className="text-cyan-700 font-bold max-w-[190px] truncate">{comparatorLabels[comparator]} {rightLabel}</span>
+              <span className="text-slate-500">Illustration</span>
             </div>
           </div>
         )}
@@ -384,10 +332,10 @@ export function ConditionNode({ id, data, selected }: { id: string; data: any; s
       <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[10px] font-mono">
         <div className="flex items-center gap-1.5 text-slate-400">
           <Activity className="h-3 w-3 text-emerald-400 animate-pulse" />
-          <span>Stream: <span className="text-slate-200">L2 Ticks</span></span>
+          <span>Data: <span className="text-slate-200">Closed candles</span></span>
         </div>
         <div className="flex items-center gap-1 font-semibold text-emerald-400">
-          <span>1.8ms</span>
+          <span>{timeframe}</span>
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
         </div>
       </div>

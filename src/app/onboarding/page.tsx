@@ -5,14 +5,35 @@ import { motion, AnimatePresence } from "framer-motion"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { ShieldCheck, TrendingUp, Zap } from "lucide-react"
+import { toast } from "sonner"
+import { useExchangeStore } from "@/store/useExchangeStore"
 
 export default function OnboardingPage() {
   const router = useRouter()
   const [step, setStep] = React.useState(1)
 
-  const handleNext = () => {
-    if (step < 3) setStep(step + 1)
-    else router.push("/builder")
+  const connectExchange = useExchangeStore(state => state.connectExchange)
+  const [exchangeId, setExchangeId] = React.useState("binance")
+  const [apiKey, setApiKey] = React.useState("")
+  const [apiSecret, setApiSecret] = React.useState("")
+  const [connecting, setConnecting] = React.useState(false)
+
+  const handleNext = async () => {
+    if (step < 3) { setStep(step + 1); return }
+    // Connecting is optional. Empty fields skip it.
+    if (apiKey.trim() || apiSecret.trim()) {
+      setConnecting(true)
+      try {
+        await connectExchange(exchangeId, "My account", { apiKey: apiKey.trim(), apiSecret: apiSecret.trim(), isTestnet: false })
+        toast.success("Exchange connected with read-only access.")
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "The exchange could not be connected.")
+        return
+      } finally {
+        setConnecting(false)
+      }
+    }
+    router.push("/builder")
   }
 
   const handleBack = () => {
@@ -113,26 +134,32 @@ export default function OnboardingPage() {
                 <p className="mb-8 text-[15px] text-text-secondary">Securely connect via Read/Trade APIs. We never request withdrawal access.</p>
                 
                 <div className="flex flex-col gap-4">
-                  <select className="h-12 w-full rounded-md border border-bg-border bg-bg-base px-4 text-[14px] text-text-primary outline-none focus:border-accent-blue">
-                    <option>Binance</option>
-                    <option>Coinbase Advanced</option>
-                    <option>Kraken</option>
+                  <select value={exchangeId} onChange={event => setExchangeId(event.target.value)} className="h-12 w-full rounded-md border border-bg-border bg-bg-base px-4 text-[14px] text-text-primary outline-none focus:border-accent-blue">
+                    <option value="binance">Binance</option>
+                    <option value="coinbase">Coinbase Advanced</option>
+                    <option value="kraken">Kraken</option>
                   </select>
                   
                   <input 
                     type="password" 
                     placeholder="API Key" 
+                    autoComplete="off"
+                    value={apiKey}
+                    onChange={event => setApiKey(event.target.value)}
                     className="h-12 w-full rounded-md border border-bg-border bg-bg-base px-4 text-[14px] text-text-primary outline-none focus:border-accent-blue focus:shadow-[0_0_0_2px_rgba(59,130,246,0.15)] transition-all"
                   />
                   <input 
                     type="password" 
                     placeholder="API Secret" 
+                    autoComplete="off"
+                    value={apiSecret}
+                    onChange={event => setApiSecret(event.target.value)}
                     className="h-12 w-full rounded-md border border-bg-border bg-bg-base px-4 text-[14px] text-text-primary outline-none focus:border-accent-blue focus:shadow-[0_0_0_2px_rgba(59,130,246,0.15)] transition-all"
                   />
                   
                   <div className="mt-4 flex items-center gap-2 rounded-lg border border-accent-green/30 bg-accent-green/10 p-3 text-[12px] text-accent-green">
                     <ShieldCheck className="h-5 w-5" />
-                    Keys are encrypted client-side before transmission.
+                    Keys are sent securely and stored encrypted.
                   </div>
                 </div>
               </motion.div>
@@ -152,6 +179,7 @@ export default function OnboardingPage() {
             <Button 
               variant="primary" 
               onClick={handleNext}
+              disabled={connecting}
               className="px-8 shadow-[var(--shadow-glow-blue)]"
             >
               {step === 3 ? "Complete Setup" : "Continue"}

@@ -10,7 +10,6 @@ import {
 } from "lucide-react"
 import { motion, AnimatePresence } from "framer-motion"
 import { useRouter } from "next/navigation"
-import { usePaperTradingStore } from "@/store/usePaperTradingStore"
 import { toast } from "sonner"
 
 interface Trade {
@@ -53,10 +52,10 @@ const LEADERBOARD_DATA: StrategyItem[] = [
   { 
     rank: 1, 
     id: "strat-1",
-    name: "Alex Rivera", 
-    initials: "AR",
+    name: "Example Trader 1", 
+    initials: "E1",
     gradient: "from-amber-500 to-amber-700",
-    creatorHandle: "@arivera_quant",
+    creatorHandle: "@example_1",
     strategyName: "Apex Volatility Mean Reversion", 
     category: "Mean Reversion",
     return30d: "+38.4%", 
@@ -94,10 +93,10 @@ const LEADERBOARD_DATA: StrategyItem[] = [
   { 
     rank: 2, 
     id: "strat-2",
-    name: "Elena Rostova", 
-    initials: "ER",
+    name: "Example Trader 2", 
+    initials: "E2",
     gradient: "from-slate-400 to-slate-600",
-    creatorHandle: "@elena_derivatives",
+    creatorHandle: "@example_2",
     strategyName: "Spot-Futures Cash & Carry Basis Scanner", 
     category: "Arbitrage & Basis",
     return30d: "+29.6%", 
@@ -133,10 +132,10 @@ const LEADERBOARD_DATA: StrategyItem[] = [
   { 
     rank: 3, 
     id: "strat-3",
-    name: "Dr. Julian Thorne", 
-    initials: "JT",
+    name: "Example Trader 3", 
+    initials: "E3",
     gradient: "from-amber-700 to-amber-900",
-    creatorHandle: "@thorne_quant",
+    creatorHandle: "@example_3",
     strategyName: "Statistical Pairs Cointegration Alpha", 
     category: "Mean Reversion",
     return30d: "+24.8%", 
@@ -172,10 +171,10 @@ const LEADERBOARD_DATA: StrategyItem[] = [
   { 
     rank: 4, 
     id: "strat-4",
-    name: "Vikram Malhotra", 
-    initials: "VM",
+    name: "Example Trader 4", 
+    initials: "E4",
     gradient: "from-blue-600 to-indigo-700",
-    creatorHandle: "@vikram_algo_prop",
+    creatorHandle: "@example_4",
     strategyName: "Multi-Timeframe Trend Breakout", 
     category: "Trend Following",
     return30d: "+21.2%", 
@@ -207,10 +206,10 @@ const LEADERBOARD_DATA: StrategyItem[] = [
   { 
     rank: 5, 
     id: "strat-5",
-    name: "Sophia Lin", 
-    initials: "SL",
+    name: "Example Trader 5", 
+    initials: "E5",
     gradient: "from-teal-600 to-emerald-700",
-    creatorHandle: "@sophialin_fintech",
+    creatorHandle: "@example_5",
     strategyName: "Spatial Cross-Venue Spread Harvester", 
     category: "Arbitrage & Basis",
     return30d: "+18.5%", 
@@ -240,10 +239,10 @@ const LEADERBOARD_DATA: StrategyItem[] = [
   { 
     rank: 6, 
     id: "strat-6",
-    name: "Kaito Tanaka", 
-    initials: "KT",
+    name: "Example Trader 6", 
+    initials: "E6",
     gradient: "from-purple-600 to-indigo-700",
-    creatorHandle: "@kaito_crypto_quant",
+    creatorHandle: "@example_6",
     strategyName: "Adaptive Dynamic Grid Rebalance", 
     category: "Grid Trading",
     return30d: "+15.9%", 
@@ -275,7 +274,6 @@ const LEADERBOARD_DATA: StrategyItem[] = [
 
 export default function LeaderboardPage() {
   const router = useRouter()
-  const { deployStrategy } = usePaperTradingStore()
   
   const [selectedStrategy, setSelectedStrategy] = React.useState<StrategyItem | null>(null)
   const [categoryFilter, setCategoryFilter] = React.useState<string>("All")
@@ -316,30 +314,12 @@ export default function LeaderboardPage() {
   const topThree = LEADERBOARD_DATA.slice(0, 3)
 
   // Handle Deploying Copy to Sandbox
-  const handleDeployCopyToSandbox = async () => {
+  const handleDeployCopyToSandbox = () => {
     if (!copyModalStrategy) return
-    setIsDeployingCopy(true)
-
-    try {
-      await new Promise(r => setTimeout(r, 800))
-
-      deployStrategy({
-        name: `Copy: ${copyModalStrategy.strategyName}`,
-        description: `Automated copy of ${copyModalStrategy.name}'s verified algorithm (${copyModalStrategy.return30d} 30d)`,
-        instruments: [{ symbol: "BTC/USDT", assetClass: "CRYPTO" }],
-        action: { type: "BUY", quantityType: "PERCENT_OF_ACCOUNT", quantityValue: 20 },
-        entryConditions: [],
-        exitConditions: [],
-        riskParameters: { stopLossPercentage: 2.0, takeProfitPercentage: 4.5 }
-      })
-
-      toast.success(`⚡ Copied ${copyModalStrategy.strategyName} to your Sandbox portfolio with $${copyCapital.toLocaleString()} USDT!`)
-      setCopyModalStrategy(null)
-    } catch (e: any) {
-      toast.error("Copy deployment failed: " + e.message)
-    } finally {
-      setIsDeployingCopy(false)
-    }
+    // An example has no real rules behind it, so there is nothing to run.
+    setCopyModalStrategy(null)
+    toast.info('This is an example strategy. Describe your own in the Builder to paper trade it.')
+    router.push('/builder')
   }
 
   return (
@@ -353,7 +333,7 @@ export default function LeaderboardPage() {
           <div>
             <span className="font-black tracking-tight text-text-primary">Quant Trader Leaderboard</span>
             <span className="hidden sm:inline-block ml-2 rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-bold text-amber-500 border border-amber-500/20">
-              Verified 30-Day Records
+              Example Data
             </span>
           </div>
         </div>
@@ -386,17 +366,17 @@ export default function LeaderboardPage() {
               </h1>
               <span className="flex items-center gap-1.5 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 px-3 py-0.5 text-xs font-bold font-mono">
                 <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                Audited API Execution Records
+                Example Data
               </span>
             </div>
             <p className="text-text-secondary text-sm max-w-3xl leading-relaxed">
-              Transparent rankings of algorithmic strategies running on Binance, Bybit, OKX, and Coinbase. All returns, Sharpe ratios, and max drawdowns are verified against live exchange execution logs and tick-by-tick paper sandboxes.
+              Every trader, return and trade on this page is a made-up example that shows how rankings will look. Real results will replace them once users take part.
             </p>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
             <div className="rounded-xl border border-bg-border bg-bg-base p-3 font-mono text-xs space-y-1">
-              <span className="text-[10px] text-text-tertiary block uppercase font-bold">Audited Volume</span>
+              <span className="text-[10px] text-text-tertiary block uppercase font-bold">Example Volume</span>
               <span className="text-base font-black text-accent-blue">$42.8M USD</span>
             </div>
             <div className="rounded-xl border border-bg-border bg-bg-base p-3 font-mono text-xs space-y-1">
@@ -552,8 +532,8 @@ export default function LeaderboardPage() {
         <div className="rounded-2xl border border-bg-border bg-bg-surface overflow-hidden shadow-sm">
           <div className="p-5 border-b border-bg-border flex items-center justify-between">
             <div>
-              <h3 className="text-base font-bold text-text-primary">Verified Trader Rankings</h3>
-              <p className="text-xs text-text-secondary mt-0.5">Live execution telemetry updated every 60 seconds.</p>
+              <h3 className="text-base font-bold text-text-primary">Example Trader Rankings</h3>
+              <p className="text-xs text-text-secondary mt-0.5">Made-up results for illustration.</p>
             </div>
             <span className="text-xs text-text-tertiary font-mono">
               Showing {filteredData.length} strategies
@@ -601,7 +581,7 @@ export default function LeaderboardPage() {
 
                     <td className="py-4 px-5 text-right">
                       <span className="text-sm font-black text-emerald-500">{item.return30d}</span>
-                      <span className="block text-[10px] text-text-tertiary font-sans">Verified Fills</span>
+                      <span className="block text-[10px] text-text-tertiary font-sans">Example</span>
                     </td>
 
                     <td className="py-4 px-5 text-right font-bold text-text-primary">
@@ -711,7 +691,7 @@ export default function LeaderboardPage() {
 
               {/* Recent Fills */}
               <div>
-                <span className="text-xs font-bold text-text-secondary uppercase tracking-wider block mb-1.5">Recent Audited Fills</span>
+                <span className="text-xs font-bold text-text-secondary uppercase tracking-wider block mb-1.5">Example Trades</span>
                 <div className="space-y-2">
                   {selectedStrategy.recentTrades.map((t, idx) => (
                     <div key={idx} className="flex items-center justify-between p-2.5 rounded-xl border border-bg-border bg-bg-base font-mono text-xs">
@@ -788,7 +768,7 @@ export default function LeaderboardPage() {
                   <span className="text-text-primary font-bold">{copyModalStrategy.name}</span>
                 </div>
                 <div className="flex justify-between text-text-secondary">
-                  <span>Audited 30d Return:</span>
+                  <span>Example 30d Return:</span>
                   <span className="text-emerald-500 font-bold">{copyModalStrategy.return30d}</span>
                 </div>
                 <div className="flex justify-between text-text-secondary">
@@ -829,7 +809,7 @@ export default function LeaderboardPage() {
               <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3.5 text-xs flex items-start gap-2.5 text-text-secondary">
                 <ShieldCheck className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
                 <span className="text-[11px] leading-relaxed">
-                  The strategy will be deployed into your <strong>Paper Trading Sandbox portfolio</strong> with automated risk stops and delta hedging enabled.
+                  This is an example, so it cannot be copied. You can build your own strategy and run it in your <strong>Paper Trading Sandbox portfolio</strong>.
                 </span>
               </div>
 
@@ -843,7 +823,7 @@ export default function LeaderboardPage() {
                 ) : (
                   <>
                     <Zap className="h-4 w-4 fill-current" />
-                    <span>Deploy Copy Strategy to Sandbox</span>
+                    <span>Build Your Own in the Builder</span>
                   </>
                 )}
               </button>

@@ -52,6 +52,40 @@ export const IndicatorTypeSchema = z.enum([
   'LOOP_COUNT',
   'FUNDING_RATE',
   'ORDERBOOK_IMBALANCE',
+  'DEMA',
+  'TEMA',
+  'BOLLINGER_WIDTH',
+  'BOLLINGER_PERCENT_B',
+  'BOLLINGER_WIDTH_PERCENTILE',
+  'KELTNER_MIDDLE',
+  'DONCHIAN_MIDDLE',
+  'HIGHEST',
+  'LOWEST',
+  'ICHIMOKU_SENKOU_A',
+  'ICHIMOKU_SENKOU_B',
+  'PLUS_DI',
+  'MINUS_DI',
+  'STOCH_RSI_K',
+  'STOCH_RSI_D',
+  'MFI',
+  'CMF',
+  'ZSCORE',
+  'SLOPE',
+  'ATR_PERCENT',
+  'ATR_PERCENTILE',
+  'CHOPPINESS',
+  'AROON_UP',
+  'AROON_DOWN',
+  'PSAR',
+  'CHANDELIER_LONG',
+  'CHANDELIER_SHORT',
+  'SESSION_VWAP',
+  'RSI_DIVERGENCE',
+  'BULLISH_ENGULFING',
+  'BEARISH_ENGULFING',
+  'HAMMER',
+  'SHOOTING_STAR',
+  'INSIDE_BAR',
 ]);
 
 export const IndicatorSchema = z.object({
@@ -78,6 +112,8 @@ export const ConditionSchema = z.object({
   comparator: ComparatorSchema,
   right: z.union([IndicatorSchema, z.number(), z.string()]),
   logicalOperator: z.enum(['AND', 'OR']).optional(),
+  /** With a WEIGHTED_SCORE gate, this rule must hold and is not counted toward the score. */
+  required: z.boolean().optional(),
   label: z.string().optional(),
   description: z.string().optional(),
 });
@@ -147,6 +183,18 @@ export const RiskParametersSchema = z.object({
   leverage: z.number().optional(),
   takeProfitLadder: z.array(TakeProfitTargetSchema).optional(),
   breakEvenTriggerPct: z.number().optional(),
+  // ATR distances are read from the signal candle and stay fixed for the position.
+  atrPeriod: z.number().optional(), // defaults to 14
+  stopLossAtrMultiple: z.number().optional(),
+  takeProfitAtrMultiple: z.number().optional(),
+  trailingStopAtrMultiple: z.number().optional(),
+  takeProfitRMultiple: z.number().optional(), // target as a multiple of the stop distance
+});
+
+/** Rules for the direction opposite to action.type. Sizing and risk are shared. */
+export const OppositeSideSchema = z.object({
+  entryConditions: z.array(ConditionSchema),
+  exitConditions: z.array(ConditionSchema).optional(),
 });
 
 export const StrategyDSLSchema = z.object({
@@ -157,6 +205,7 @@ export const StrategyDSLSchema = z.object({
   timeframe: TimeframeSchema.optional(), // Default strategy chart timeframe
   entryConditions: z.array(ConditionSchema),
   exitConditions: z.array(ConditionSchema).optional(),
+  oppositeSide: OppositeSideSchema.optional(),
   action: ActionSchema,
   riskParameters: RiskParametersSchema,
   filters: z.array(FilterSchema).optional(),
@@ -165,6 +214,7 @@ export const StrategyDSLSchema = z.object({
 });
 
 export type StrategyDSL = z.infer<typeof StrategyDSLSchema>;
+export type OppositeSide = z.infer<typeof OppositeSideSchema>;
 export type Condition = z.infer<typeof ConditionSchema>;
 export type Action = z.infer<typeof ActionSchema>;
 export type Indicator = z.infer<typeof IndicatorSchema>;

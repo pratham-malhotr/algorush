@@ -7,6 +7,9 @@ import {
   Gauge, TrendingUp, DollarSign, Database
 } from "lucide-react"
 import { useBuilderStore } from "@/store/useBuilderStore"
+import { riskDistances } from "@/lib/builder/strategyGraph"
+import { exportBlockers } from "@/lib/generators/codeGenerators"
+import { paperStrategyError } from "@/lib/paper/strategy"
 import { toast } from "sonner"
 
 export function StrategyDiagnosticsModal({
@@ -30,14 +33,15 @@ export function StrategyDiagnosticsModal({
 
   const validation = validateGraph()
   const leverage = strategyDSL?.action?.leverage || strategyDSL?.riskParameters?.leverage || 1
-  const stopLoss = strategyDSL?.riskParameters?.stopLossPercentage || 3.0
-  const takeProfit = strategyDSL?.riskParameters?.takeProfitPercentage || 6.0
-  const riskRewardRatio = (takeProfit / (stopLoss || 1)).toFixed(2)
-
-  // Liquidation buffer estimation for crypto futures
-  const liquidationDistancePct = leverage > 1 
-    ? +(100 / leverage * 0.9).toFixed(1)
-    : 100
+  const stopLoss = strategyDSL?.riskParameters?.stopLossPercentage
+  const { stop, target, trailing, ratio } = riskDistances(strategyDSL?.riskParameters)
+  const tiers = strategyDSL?.riskParameters.takeProfitLadder?.length ?? 0
+  const liquidationDistancePct = leverage > 1 ? +(100 / leverage).toFixed(1) : undefined
+  const stopNote = !liquidationDistancePct ? 'No leverage' : stopLoss
+    ? liquidationDistancePct > stopLoss ? 'Stop sits before it' : 'CRITICAL: SL > Liq'
+    : stop ? 'ATR stops past it are skipped' : trailing ? 'Trailing stop only' : 'CRITICAL: no stop loss'
+  const paperError = strategyDSL ? paperStrategyError(strategyDSL) : 'Build a strategy first.'
+  const exportError = strategyDSL ? exportBlockers(strategyDSL).join('; ') : 'Build a strategy first.'
 
   const hasOrphanNodes = nodes.some(n => n.type !== 'triggerNode' && !edges.some(e => e.source === n.id || e.target === n.id))
   const hasRiskGuard = nodes.some(n => n.type === 'riskNode' || n.type === 'takeProfitLadderNode')
@@ -50,8 +54,10 @@ export function StrategyDiagnosticsModal({
   if (hasOrphanNodes) healthScore -= 15
   if (!hasRiskGuard) healthScore -= 20
   if (leverage > 20) healthScore -= 15
-  if (stopLoss > 8) healthScore -= 10
-  if (healthScore < 0) healthScore = 20
+  if (stopLoss && stopLoss > 8) healthScore -= 10
+  if (!stop && !trailing) healthScore -= 20
+  if (paperError) healthScore -= 20
+  healthScore = Math.max(0, healthScore)
 
   if (!isOpen) return null
 
@@ -101,7 +107,7 @@ export function StrategyDiagnosticsModal({
               <div>
                 <div className="flex items-center gap-2">
                   <span className="text-[14px] font-bold text-text-primary">
-                    {healthScore >= 80 ? 'Institutional Grade' : healthScore >= 60 ? 'Moderate Readiness' : 'Pre-Flight Issues Detected'}
+                    {healthScore >= 80 ? 'Ready to Test' : healthScore >= 60 ? 'Moderate Readiness' : 'Pre-Flight Issues Detected'}
                   </span>
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                     healthScore >= 80 ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'
@@ -170,7 +176,7 @@ export function StrategyDiagnosticsModal({
                   </span>
                 ) : (
                   <span className="flex items-center gap-1 font-bold text-amber-400">
-                    <AlertTriangle className="h-3.5 w-3.5" /> None (Always Triggers)
+                    <AlertTriangle className="h-3.5 w-3.5" /> None (Never Triggers)
                   </span>
                 )}
               </div>
@@ -203,39 +209,39 @@ export function StrategyDiagnosticsModal({
                   {leverage}x
                 </span>
                 <span className="text-[10px] text-text-tertiary mt-0.5">
-                  {leverage > 10 ? 'High Leverage' : 'Institutional Safe'}
+                  {leverage > 10 ? 'High leverage' : leverage > 1 ? 'Simulated margin' : 'Spot size'}
                 </span>
               </div>
 
               <div className="p-3 rounded-xl border border-bg-border bg-bg-base flex flex-col">
                 <span className="text-[10.5px] font-bold text-text-tertiary uppercase">Est. Liquidation</span>
                 <span className={`text-[15px] font-bold font-mono mt-1 ${
-                  liquidationDistancePct < 5 ? 'text-accent-red' : 'text-emerald-400'
+                  liquidationDistancePct !== undefined && liquidationDistancePct < 5 ? 'text-accent-red' : 'text-emerald-400'
                 }`}>
-                  {liquidationDistancePct > 50 ? '> 50%' : `${liquidationDistancePct}%`}
+                  {liquidationDistancePct ? `${liquidationDistancePct}%` : 'None'}
                 </span>
                 <span className="text-[10px] text-text-tertiary mt-0.5">
-                  {liquidationDistancePct > stopLoss ? 'SL protects position' : 'CRITICAL: SL > Liq'}
+                  {stopNote}
                 </span>
               </div>
 
               <div className="p-3 rounded-xl border border-bg-border bg-bg-base flex flex-col">
                 <span className="text-[10.5px] font-bold text-text-tertiary uppercase">Risk / Reward</span>
                 <span className="text-[15px] font-bold font-mono text-accent-blue mt-1">
-                  1 : {riskRewardRatio}
+                  {ratio ? `1 : ${ratio.toFixed(2)}` : '—'}
                 </span>
                 <span className="text-[10px] text-text-tertiary mt-0.5">
-                  {+riskRewardRatio >= 2 ? 'Optimal Expectancy' : 'Suboptimal RR'}
+                  {ratio ? ratio >= 2 ? 'Target is 2R or more' : 'Target is below 2R' : tiers ? `${tiers} take-profit tiers` : 'Needs a stop and target'}
                 </span>
               </div>
 
               <div className="p-3 rounded-xl border border-bg-border bg-bg-base flex flex-col">
                 <span className="text-[10.5px] font-bold text-text-tertiary uppercase">Stop Loss Bracket</span>
                 <span className="text-[15px] font-bold font-mono text-accent-red mt-1">
-                  {stopLoss}%
+                  {stop ?? (trailing ? `Trail ${trailing}` : 'None')}
                 </span>
                 <span className="text-[10px] text-text-tertiary mt-0.5">
-                  TP Target: +{takeProfit}%
+                  Target: {tiers ? `${tiers} tiers` : target ?? 'none'}
                 </span>
               </div>
             </div>
@@ -245,39 +251,34 @@ export function StrategyDiagnosticsModal({
           <div>
             <h3 className="text-[12px] font-bold uppercase tracking-wider text-text-tertiary mb-2.5 flex items-center gap-2">
               <Database className="h-3.5 w-3.5 text-purple-400" />
-              <span>Multi-Exchange Execution Matrix</span>
+              <span>Where This Strategy Can Run</span>
             </h3>
             <div className="overflow-x-auto rounded-xl border border-bg-border bg-bg-base">
               <table className="w-full text-left text-[11.5px]">
                 <thead className="bg-bg-elevated/60 text-text-tertiary font-mono uppercase text-[10px] border-b border-bg-border">
                   <tr>
-                    <th className="px-3.5 py-2">Exchange Venue</th>
-                    <th className="px-3 py-2">Pair Support</th>
-                    <th className="px-3 py-2">Order Execution</th>
-                    <th className="px-3 py-2">Rate Limit Status</th>
-                    <th className="px-3 py-2">Latency Est.</th>
+                    <th className="px-3.5 py-2">Destination</th>
+                    <th className="px-3 py-2">Pair</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Details</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-bg-border">
                   {[
-                    { venue: 'Binance Futures', status: 'Optimal', latency: '4.2ms', limit: '1200 req/min', supported: true },
-                    { venue: 'Bybit Unified', status: 'Optimal', latency: '6.1ms', limit: '1000 req/min', supported: true },
-                    { venue: 'OKX v5', status: 'Compatible', latency: '7.8ms', limit: '600 req/min', supported: true },
-                    { venue: 'Hyperliquid L1', status: 'Optimal', latency: '2.4ms', limit: 'Unlimited', supported: true },
-                    { venue: 'Coinbase Advanced', status: 'Spot Only', latency: '12.0ms', limit: '300 req/min', supported: !leverage || leverage === 1 },
-                  ].map((row, idx) => (
-                    <tr key={idx} className="hover:bg-bg-elevated/40 transition-colors">
+                    { venue: 'Paper trading', issue: paperError },
+                    { venue: 'Python script', issue: exportError },
+                  ].map(row => (
+                    <tr key={row.venue} className="hover:bg-bg-elevated/40 transition-colors">
                       <td className="px-3.5 py-2 font-bold text-text-primary">{row.venue}</td>
                       <td className="px-3 py-2 text-text-secondary">{tradingPair}</td>
                       <td className="px-3 py-2">
-                        {row.supported ? (
-                          <span className="text-emerald-400 font-semibold">{row.status}</span>
+                        {row.issue ? (
+                          <span className="text-amber-400 font-semibold">Not supported</span>
                         ) : (
-                          <span className="text-amber-400 font-semibold">Margin Restricted</span>
+                          <span className="text-emerald-400 font-semibold">Supported</span>
                         )}
                       </td>
-                      <td className="px-3 py-2 font-mono text-text-tertiary">{row.limit}</td>
-                      <td className="px-3 py-2 font-mono text-accent-blue">{row.latency}</td>
+                      <td className="px-3 py-2 text-text-tertiary">{row.issue || 'Every rule can run'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -291,7 +292,7 @@ export function StrategyDiagnosticsModal({
         <div className="flex items-center justify-between border-t border-bg-border px-6 py-3.5 bg-bg-elevated/40 shrink-0">
           <div className="flex items-center gap-2 text-text-secondary text-[11.5px]">
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>Continuous Quant Diagnostics Engine Active</span>
+            <span>{validation.errors[0] ?? validation.warnings[0] ?? 'No canvas problems found'}</span>
           </div>
 
           <div className="flex items-center gap-2">

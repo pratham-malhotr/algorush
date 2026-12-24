@@ -5,15 +5,6 @@ import { motion, AnimatePresence } from "framer-motion"
 import { Users, DollarSign, Activity, ArrowRight, Link as LinkIcon, Gift, CheckCircle2, TrendingUp, Shield, Zap, X, ChevronDown, ChevronUp } from "lucide-react"
 import { BackButton } from "@/components/ui/BackButton"
 
-// Mock data for ticker
-const recentPayouts = [
-  { user: "0x7F...3a1", amount: "$4,250", time: "2 mins ago" },
-  { user: "0x2B...9c4", amount: "$1,120", time: "15 mins ago" },
-  { user: "0x9A...4d2", amount: "$8,400", time: "1 hour ago" },
-  { user: "0x1C...7e5", amount: "$350", time: "2 hours ago" },
-  { user: "0x5D...1f8", amount: "$12,050", time: "3 hours ago" },
-];
-
 const faqs = [
   { question: "How and when do I get paid?", answer: "Payouts are processed automatically at the end of each month via smart contract directly to your connected Web3 wallet. There is no minimum payout threshold." },
   { question: "Do I need to be a trader to join?", answer: "No! Whether you're a content creator, community manager, or just someone with a large network, you can join and earn from referrals." },
@@ -63,21 +54,6 @@ export default function AffiliatesPage() {
         >
           Apply to Partner Program <ArrowRight className="h-5 w-5" />
         </motion.button>
-      </section>
-
-      {/* Payouts Ticker */}
-      <section className="w-full border-y border-bg-border bg-bg-surface/50 py-4 mb-20 overflow-hidden relative z-10 flex">
-        <div className="flex whitespace-nowrap animate-marquee">
-          {[...recentPayouts, ...recentPayouts, ...recentPayouts].map((payout, i) => (
-            <div key={i} className="flex items-center gap-3 mx-8">
-              <div className="w-2 h-2 rounded-full bg-accent-green animate-pulse" />
-              <span className="text-text-secondary font-mono text-sm">{payout.user}</span>
-              <span className="text-text-secondary text-sm">earned</span>
-              <span className="text-accent-green font-bold text-sm">{payout.amount}</span>
-              <span className="text-text-tertiary text-xs ml-2">{payout.time}</span>
-            </div>
-          ))}
-        </div>
       </section>
 
       {/* Tiers Section */}

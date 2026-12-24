@@ -5,9 +5,10 @@ import {
   X, ShieldCheck, AlertTriangle, CheckCircle2, RefreshCw, FileText, 
   Lock, ArrowRight, Download, Copy, ExternalLink, Sliders, ShieldAlert, Cpu
 } from "lucide-react"
-import { useBuilderStore } from "@/store/useBuilderStore"
-import { useExchangeStore } from "@/store/useExchangeStore"
-import { runRiskChecks } from "@/lib/risk/engine"
+import { useBuilderStore, type GraphValidationResult } from "@/store/useBuilderStore"
+import { riskDistances } from "@/lib/builder/strategyGraph"
+import type { StrategyDSL } from "@/lib/types/strategy"
+import { paperStrategyError } from "@/lib/paper/strategy"
 import { toast } from "sonner"
 
 interface ComplianceAuditModalProps {
@@ -26,96 +27,75 @@ interface ComplianceCheck {
   metric: string
 }
 
-export function ComplianceAuditModal({ isOpen, onClose, onProceedToDeploy }: ComplianceAuditModalProps) {
-  const { strategyDSL, strategyName, tradingPair, allocation, validateGraph } = useBuilderStore()
-  const { getActiveAccount } = useExchangeStore()
+function sizeCheck(strategy: StrategyDSL | null): Pick<ComplianceCheck, 'status' | 'details' | 'metric'> {
+  if (!strategy) return { status: 'FAIL', details: 'Build a strategy first.', metric: '—' }
+  const { quantityType = 'PERCENT_OF_ACCOUNT', quantityValue = 10, leverage: actionLeverage } = strategy.action
+  const leverage = actionLeverage ?? strategy.riskParameters.leverage ?? 1
+  if (quantityType === 'PERCENT_OF_ACCOUNT') {
+    const exposure = quantityValue * leverage
+    return {
+      status: exposure <= 50 ? 'PASS' : 'WARN',
+      details: `Each entry uses ${quantityValue}% of the account${leverage > 1 ? ` at ${leverage}x, an exposure of ${exposure}%` : ''}. The guideline is 50% or less.`,
+      metric: `${exposure}% exposure`,
+    }
+  }
+  if (quantityType === 'VOLATILITY_RISK_PCT') {
+    return {
+      status: quantityValue <= 2 ? 'PASS' : 'WARN',
+      details: `Each entry risks ${quantityValue}% of the account between the entry and the stop. The guideline is 2% or less.`,
+      metric: `${quantityValue}% at risk`,
+    }
+  }
+  const amount = quantityType === 'SHARES' ? `${quantityValue} units` : quantityType === 'KELLY_CRITERION' ? `Kelly ${quantityValue}` : `$${quantityValue}`
+  return { status: 'PASS', details: `Each entry uses ${amount}, whatever the account size is.`, metric: amount }
+}
 
-  const activeAccount = getActiveAccount()
+export function strategyChecks(strategy: StrategyDSL | null, graph: GraphValidationResult): ComplianceCheck[] {
+  const paperError = strategy ? paperStrategyError(strategy) : undefined
+  const risk = strategy?.riskParameters
+  const { stop, trailing } = riskDistances(risk)
+  const limits = [stop && `stop loss at ${stop}`, trailing && `trailing stop at ${trailing}`].filter(Boolean).join(' and ')
+  return [
+    {
+      id: "chk-1", title: "Position Size", category: "RISK",
+      description: "Compares the size of one entry with a common guideline.",
+      ...sizeCheck(strategy),
+    },
+    {
+      id: "chk-2", title: "Stop Loss", category: "RISK",
+      description: "Requires a stop loss or a trailing stop, as a percentage or an ATR distance.",
+      status: limits ? "PASS" : "FAIL",
+      details: limits
+        ? `The strategy has a ${limits}.${stop?.includes('ATR') || trailing?.includes('ATR') ? ' ATR distances are read at entry and stay fixed for the position.' : ''}`
+        : "No stop loss is defined. Add one so that losses are limited.",
+      metric: stop ?? (trailing ? `Trail ${trailing}` : "MISSING"),
+    },
+    {
+      id: "chk-3", title: "Canvas Connections", category: "EXECUTION",
+      description: "Checks that the canvas has a start, an entry rule and an order, and that its settings agree.",
+      status: !graph.isValid ? "FAIL" : graph.warnings.length ? "WARN" : "PASS",
+      details: graph.errors[0] ?? graph.warnings[0] ?? "Every block is connected and no settings conflict.",
+      metric: graph.isValid ? graph.warnings.length ? `${graph.warnings.length} warnings` : "Connected" : `${graph.errors.length} errors`,
+    },
+    {
+      id: "chk-4", title: "Paper Trading Rules", category: "EXECUTION",
+      description: "Checks that the paper trading engine supports the pair, indicators, position size and risk rules.",
+      status: strategy && !paperError ? "PASS" : "FAIL",
+      details: !strategy ? "Build a strategy first." : paperError ?? "The paper trading engine can run every rule in this strategy.",
+      metric: strategy && !paperError ? "Supported" : "Not supported",
+    },
+  ]
+}
+
+export function ComplianceAuditModal({ isOpen, onClose, onProceedToDeploy }: ComplianceAuditModalProps) {
+  const { strategyDSL, strategyName, tradingPair, validateGraph } = useBuilderStore()
   const [isAuditing, setIsAuditing] = React.useState(false)
   const [auditTimestamp, setAuditTimestamp] = React.useState<string>("")
-  const [auditHash, setAuditHash] = React.useState<string>("")
   const [activeTab, setActiveTab] = React.useState<"ALL" | "PASS" | "WARN">("ALL")
 
   const graphValidation = validateGraph()
 
-  // Generate institutional compliance checks based on real strategy DSL
-  const checks: ComplianceCheck[] = React.useMemo(() => {
-    const hasRisk = !!strategyDSL?.riskParameters
-    const hasStopLoss = typeof strategyDSL?.riskParameters?.stopLossPercentage === 'number'
-    const hasDailyDrawdown = typeof strategyDSL?.riskParameters?.maxDailyDrawdownPct === 'number'
-    const stopLossPct = strategyDSL?.riskParameters?.stopLossPercentage || 3.0
-    const alloc = allocation || 50
-
-    return [
-      {
-        id: "chk-1",
-        title: "Pre-Trade Capital Allocation Cap",
-        category: "RISK",
-        description: "Ensures single trade allocation does not exceed institutional risk limits (Max 50% of portfolio).",
-        status: alloc <= 50 ? "PASS" : "WARN",
-        details: `Configured at ${alloc}% of total portfolio balance. Safe threshold is <= 50%.`,
-        metric: `${alloc}% of AUM`
-      },
-      {
-        id: "chk-2",
-        title: "Automated Circuit Breaker & Stop Loss",
-        category: "RISK",
-        description: "Requires explicit stop-loss bracket or trailing stop to prevent catastrophic tail risk.",
-        status: hasStopLoss ? "PASS" : "FAIL",
-        details: hasStopLoss 
-          ? `Hard Stop Loss bracket active at ${stopLossPct}% distance from entry.` 
-          : "No explicit Stop Loss defined. Institutional rules mandate a hard risk exit.",
-        metric: hasStopLoss ? `-${stopLossPct}% Hard SL` : "MISSING"
-      },
-      {
-        id: "chk-3",
-        title: "Deterministic Logic AST Compilation",
-        category: "EXECUTION",
-        description: "Verifies the strategy graph compiles to an acyclic directed graph (DAG) without circular execution deadlocks.",
-        status: graphValidation.isValid ? "PASS" : "FAIL",
-        details: graphValidation.isValid 
-          ? "Graph is valid and compiled cleanly into deterministic AST bytecode." 
-          : (graphValidation.errors[0] || "Graph validation error detected."),
-        metric: graphValidation.isValid ? "0 Deadlocks" : "Syntax Errors"
-      },
-      {
-        id: "chk-4",
-        title: "Cross-Exchange L2 Slippage Impact",
-        category: "EXECUTION",
-        description: "Simulates order book ladder consumption to ensure market impact is under 15 basis points (0.15%).",
-        status: "PASS",
-        details: `Top-of-book depth on ${activeAccount?.name || 'Binance'} absorbs target size with 0.024% estimated slippage.`,
-        metric: "2.4 bps Slippage"
-      },
-      {
-        id: "chk-5",
-        title: "Maker-Taker Fee Hurdle Ratio",
-        category: "COMPLIANCE",
-        description: "Verifies anticipated strategy edge exceeds 2x the exchange taker fee schedule (0.07%).",
-        status: "PASS",
-        details: "Target profit expectancy (+2.8% to +6.0%) comfortably clears institutional taker fees (0.035%).",
-        metric: "Fee Hurdle > 4.2x"
-      },
-      {
-        id: "chk-6",
-        title: "OMS Heartbeat & WebSocket Fail-Safe",
-        category: "LATENCY",
-        description: "Monitors exchange WebSocket heartbeat ping. Auto-flattens open orders if disconnected for > 500ms.",
-        status: "PASS",
-        details: "Heartbeat watchdog active with 500ms timeout circuit breaker.",
-        metric: "< 14.8ms Latency"
-      },
-      {
-        id: "chk-7",
-        title: "Portfolio Correlation Guardrail",
-        category: "RISK",
-        description: "Checks correlation coefficient against active portfolio instruments (Max correlation 0.80).",
-        status: "PASS",
-        details: `Asset ${tradingPair} correlation within acceptable multi-asset dispersion bounds.`,
-        metric: "0.42 Correlation"
-      }
-    ]
-  }, [strategyDSL, allocation, graphValidation, activeAccount, tradingPair])
+  const checks = strategyChecks(strategyDSL, graphValidation)
 
   // Run full compliance audit
   const handleRunAudit = React.useCallback(async () => {
@@ -123,11 +103,8 @@ export function ComplianceAuditModal({ isOpen, onClose, onProceedToDeploy }: Com
     await new Promise(r => setTimeout(r, 650))
     const now = new Date()
     setAuditTimestamp(now.toUTCString())
-    // Cryptographic audit certificate hash simulation
-    const hash = Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join('').toUpperCase()
-    setAuditHash(`0x${hash}..${hash.slice(0, 6)}`)
     setIsAuditing(false)
-    toast.success("Institutional Compliance Audit Complete! 7/7 Guardrails Evaluated.")
+    toast.success("Strategy checks complete.")
   }, [])
 
   React.useEffect(() => {
@@ -149,13 +126,11 @@ export function ComplianceAuditModal({ isOpen, onClose, onProceedToDeploy }: Com
 
   const handleExportCertificate = () => {
     const cert = {
-      institution: "AlgoText Institutional Compliance & Risk Engine",
+      institution: "AlgoText strategy checks",
       strategy: strategyName,
       tradingPair,
       timestamp: auditTimestamp,
-      certificateHash: auditHash,
-      complianceScore: `${passCount}/${checks.length} Passed`,
-      riskAuditor: "AlgoText Risk Committee Protocol v4.2",
+      score: `${passCount}/${checks.length} Passed`,
       auditedRules: checks
     }
 
@@ -166,7 +141,7 @@ export function ComplianceAuditModal({ isOpen, onClose, onProceedToDeploy }: Com
     a.download = `compliance-audit-${strategyName.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}.json`
     a.click()
     URL.revokeObjectURL(url)
-    toast.success("Downloaded Institutional Compliance Audit Certificate")
+    toast.success("Downloaded the check results")
   }
 
   return (
@@ -181,9 +156,9 @@ export function ComplianceAuditModal({ isOpen, onClose, onProceedToDeploy }: Com
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-text-primary">Pre-Flight Compliance & Risk Audit</h2>
+                <h2 className="text-base font-bold text-text-primary">Pre-Flight Strategy Checks</h2>
                 <span className="rounded-full bg-accent-blue/10 px-2.5 py-0.5 text-[10px] font-bold text-accent-blue border border-accent-blue/20">
-                  Institutional Gate
+                  Automatic Checks
                 </span>
               </div>
               <p className="text-xs text-text-secondary">Mandatory pre-deployment verification for {strategyName} ({tradingPair})</p>
@@ -201,9 +176,9 @@ export function ComplianceAuditModal({ isOpen, onClose, onProceedToDeploy }: Com
         {/* Audit Scorecard Bar */}
         <div className="grid grid-cols-4 gap-3 p-5 border-b border-bg-border bg-bg-surface font-mono text-xs text-center">
           <div className="bg-bg-base p-3 rounded-xl border border-bg-border">
-            <span className="text-[10px] text-text-tertiary uppercase block">Audit Status</span>
+            <span className="text-[10px] text-text-tertiary uppercase block">Status</span>
             <span className={`text-sm font-black ${isCompliant ? 'text-emerald-500' : 'text-accent-red'}`}>
-              {isCompliant ? "AUDIT APPROVED" : "ACTION REQUIRED"}
+              {isCompliant ? "PASSED" : "ACTION REQUIRED"}
             </span>
           </div>
 
@@ -218,10 +193,8 @@ export function ComplianceAuditModal({ isOpen, onClose, onProceedToDeploy }: Com
           </div>
 
           <div className="bg-bg-base p-3 rounded-xl border border-bg-border">
-            <span className="text-[10px] text-text-tertiary uppercase block">Cert Hash</span>
-            <span className="text-xs font-bold text-accent-blue truncate block" title={auditHash}>
-              {auditHash || "Calculating..."}
-            </span>
+            <span className="text-[10px] text-text-tertiary uppercase block">Failed</span>
+            <span className="text-sm font-black text-accent-red">{failCount}</span>
           </div>
         </div>
 
@@ -310,7 +283,7 @@ export function ComplianceAuditModal({ isOpen, onClose, onProceedToDeploy }: Com
               className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl border border-bg-border bg-bg-surface hover:bg-bg-elevated text-xs font-bold text-text-primary transition-all flex items-center justify-center gap-2 shadow-sm"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Export Audit Certificate (JSON)</span>
+              <span>Export Results (JSON)</span>
             </button>
 
             <button

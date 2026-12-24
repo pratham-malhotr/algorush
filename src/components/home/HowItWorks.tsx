@@ -17,17 +17,17 @@ const STEPS = [
   },
   {
     title: "Backtest against real history",
-    description: "Run against 1–3 years of real OHLCV data, see return %, drawdown, win rate before risking capital.",
+    description: "Run it on real Binance candles and see the return, drawdown and win rate, after fees.",
     icon: LineChart,
   },
   {
-    title: "Connect your wallet securely",
-    description: "AlgoText.ai executes trades directly to your connected brokerage account or Web3 wallet.",
+    title: "Choose where it runs",
+    description: "Use a $100K simulated account, or connect a Binance Testnet key to place real orders with test funds.",
     icon: Shield,
   },
   {
-    title: "Go live and monitor 24/7",
-    description: "Connect your broker securely. The strategy runs automatically, sending you alerts when trades execute.",
+    title: "Watch it trade",
+    description: "Signed-in strategies keep running after you close the browser. Follow every trade on the dashboard.",
     icon: Activity,
   },
 ]
@@ -36,8 +36,8 @@ function TypingMockup() {
   const PROMPTS = [
     "Buy BTC if 15m RSI < 30 and MACD crosses up. Set ATR trailing stop.",
     "Short SOL if it rallies > 3% in 5m. Target 2R profit.",
-    "Yield farm ETH/USDC on Uniswap V3. Auto-rebalance if IL > 2%.",
-    "Sell BTC Iron Condor 45 DTE. Close at 50% max profit."
+    "Buy ETH 4h when price breaks its 20-day high. Stop 2 ATR.",
+    "BTC 4h long and short with Supertrend. Risk 1% per trade."
   ]
   const [typedText, setTypedText] = React.useState("")
   const [phase, setPhase] = React.useState("typing")
@@ -668,7 +668,7 @@ export function HowItWorks() {
     <section className="mx-auto flex w-full max-w-[1200px] flex-col items-center px-6 py-24">
       <div className="mb-16 text-center">
         <h2 className="mb-4 text-[36px] font-bold text-text-primary">How AlgoText.ai works</h2>
-        <p className="text-[16px] text-text-secondary">From idea to live trading bot in under 5 minutes</p>
+        <p className="text-[16px] text-text-secondary">From idea to a running paper strategy. Figures shown are illustrations.</p>
       </div>
 
       <div className="flex w-full flex-col gap-24">
