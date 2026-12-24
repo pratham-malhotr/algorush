@@ -3,9 +3,11 @@
 import { useEffect } from 'react'
 import { usePaperTradingStore } from '@/store/usePaperTradingStore'
 import type { OHLCV } from '@/lib/backtester/engine'
+import { openTestnetRuns } from '@/lib/exchanges/testnetRunStorage'
 import { requiredMarkets } from '@/lib/paper/account'
 import { isFreshTrade, latestCloseTime, type MarketTrade } from '@/lib/paper/market'
 import type { Timeframe } from '@/lib/types/strategy'
+import { TestnetMirror } from './TestnetMirror'
 
 async function readMarket<T>(params: URLSearchParams, signal: AbortSignal): Promise<T> {
   const response = await fetch(`/api/paper-market?${params}`, {
@@ -24,9 +26,10 @@ export function PaperTradingEngine() {
     async function tick() {
       const state = usePaperTradingStore.getState()
       if (state.remoteUser) {
-        // The server trades for signed-in users, whether or not this page is open. This only shows the result.
+        // The server trades for signed-in users, whether or not this page is open. This only shows the result,
+        // which a testnet run also needs while the page is in the background.
         history.clear()
-        if (!document.hidden) await state.sync().catch(() => undefined)
+        if (!document.hidden || openTestnetRuns().length) await state.sync().catch(() => undefined)
         if (!controller.signal.aborted) timer = setTimeout(tick, 3_000)
         return
       }
@@ -72,5 +75,5 @@ export function PaperTradingEngine() {
     }
   }, [])
 
-  return null
+  return <TestnetMirror />
 }

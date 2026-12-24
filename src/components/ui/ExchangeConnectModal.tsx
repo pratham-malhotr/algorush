@@ -106,6 +106,8 @@ export function ExchangeConnectModal() {
   const [apiSecret, setApiSecret] = React.useState("")
   const [passphrase, setPassphrase] = React.useState("")
   const [isTestnet, setIsTestnet] = React.useState(false)
+  // Only Binance Spot testnet runs place orders. Every other connection just reads the account.
+  const tradesOnTestnet = isTestnet && selectedExchange === 'binance'
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [tab, setTab] = React.useState<"connect" | "manage">("connect")
   // Phones show the list or the form, never both. Wider screens ignore this.
@@ -364,7 +366,9 @@ export function ExchangeConnectModal() {
               </h2>
               <p className="text-[12px] text-text-secondary mt-0.5">
                 {tab === "connect" 
-                  ? `Connect ${currentExchangeMeta.name} with a read-only API key to verify your account and see your balance.`
+                  ? tradesOnTestnet
+                    ? 'Connect a Binance Spot Testnet API key with trading enabled. Test orders use test funds only.'
+                    : `Connect ${currentExchangeMeta.name} with a read-only API key to verify your account and see your balance.`
                   : "View, switch, or remove verified exchange accounts."}
               </p>
             </div>
@@ -418,7 +422,7 @@ export function ExchangeConnectModal() {
                                 <span>Account status: <strong className="text-text-primary">{acc.status === 'CONNECTED' ? 'Verified' : 'Verification failed'}</strong></span>
                                 <span>•</span>
                                 <span className="text-accent-green flex items-center gap-1 font-medium">
-                                  <ShieldCheck className="h-3.5 w-3.5" /> Read-only access
+                                  <ShieldCheck className="h-3.5 w-3.5" /> {acc.isTestnet && acc.exchangeId === 'binance' ? 'Testnet trading' : 'Read-only access'}
                                 </span>
                               </div>
                             </div>
@@ -491,7 +495,7 @@ export function ExchangeConnectModal() {
                     <div>
                       <h4 className="text-[13.5px] font-bold text-text-primary">{currentExchangeMeta.name} Account Verification</h4>
                       <p className="text-[11.5px] text-text-secondary mt-0.5">
-                        {connector ? 'Verify a read-only API key and fetch your account balance directly from the exchange.' : 'Account verification is unavailable for this exchange.'}
+                        {tradesOnTestnet ? 'Verify a Binance Spot Testnet key and fetch the test account balance.' : connector ? 'Verify a read-only API key and fetch your account balance directly from the exchange.' : 'Account verification is unavailable for this exchange.'}
                       </p>
                     </div>
                   </div>
@@ -540,7 +544,7 @@ export function ExchangeConnectModal() {
                 <div className="space-y-1.5">
                   <label className="text-[12px] font-semibold text-text-secondary flex items-center justify-between">
                     <span>API Key</span>
-                    <span className="text-[11px] text-accent-blue font-normal">Requires Read Permission</span>
+                    <span className="text-[11px] text-accent-blue font-normal">{tradesOnTestnet ? 'Requires Read and Trading Permission' : 'Requires Read Permission'}</span>
                   </label>
                   <div className="relative">
                     <Key className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-tertiary" />
@@ -598,7 +602,9 @@ export function ExchangeConnectModal() {
                   <ShieldCheck className="h-5 w-5 shrink-0 text-accent-green mt-0.5" />
                   <div>
                     <strong className="text-text-primary block font-semibold">Encrypted Account Session</strong>
-                    AlgoText signs the balance request on the server and keeps credentials in an encrypted, HTTP-only session. Use a key with read access only.
+                    AlgoText signs the balance request on the server and keeps credentials in an encrypted, HTTP-only session. {tradesOnTestnet
+                      ? 'Create this key on testnet.binance.vision with trading enabled. Never paste a real Binance key here.'
+                      : 'Use a key with read access only.'}
                   </div>
                 </div>
 

@@ -10,14 +10,22 @@ export function signBinanceSpot(params: URLSearchParams, secret: string) {
   return `${query}&signature=${createHmac('sha256', secret).update(query).digest('hex')}`
 }
 
+interface BinanceFailure {
+  code?: number
+  /** The exchange may have carried out the request even though no usable answer arrived. */
+  unconfirmed?: boolean
+  detail?: 'insufficient-balance' | 'duplicate' | 'notional' | 'filter'
+}
+
 export class BinanceTestnetError extends Error {
-  constructor(message: string, readonly status = 422) {
+  constructor(message: string, readonly status = 422, readonly failure: BinanceFailure = {}) {
     super(message)
   }
 }
 
 const emptyResponse = z.strictObject({})
-const errorResponse = z.object({ code: z.number().negative() })
+const errorResponse = z.object({ code: z.number().negative(), msg: z.string().optional() })
+const unconfirmedCodes = new Set([-1000, -1001, -1006, -1007])
 const clockResponse = z.object({ serverTime: z.int().positive() })
 const spotSymbol = z.object({
   symbol: z.string(),
@@ -38,16 +46,27 @@ const spotSymbol = z.object({
 })
 const exchangeInfoResponse = z.object({ symbols: z.array(spotSymbol) })
 
-async function requestTestnet(path: string, signal: AbortSignal, options?: RequestInit) {
+/** Names a known refusal. The exchange's own text is never passed on. */
+function failureDetail(message = ''): BinanceFailure['detail'] {
+  if (/insufficient balance/i.test(message)) return 'insufficient-balance'
+  if (/duplicate order/i.test(message)) return 'duplicate'
+  if (/filter failure: (min_)?notional/i.test(message)) return 'notional'
+  if (/filter failure/i.test(message)) return 'filter'
+}
+
+/** Every testnet request goes through here, so no other host can be reached. */
+export async function requestTestnet(path: string, signal: AbortSignal, options?: RequestInit) {
+  const url = new URL(path, binanceSpotTestnet)
+  if (url.origin !== binanceSpotTestnet) throw new BinanceTestnetError('Only Binance Spot Testnet can be used here.')
   let response: Response
   try {
-    response = await fetch(binanceSpotTestnet + path, { ...options, signal, cache: 'no-store', redirect: 'error' })
+    response = await fetch(url.href, { ...options, signal, cache: 'no-store', redirect: 'error' })
   } catch {
-    throw new BinanceTestnetError('Binance Spot Testnet could not be reached.', 503)
+    throw new BinanceTestnetError('Binance Spot Testnet could not be reached.', 503, { unconfirmed: true })
   }
 
   if (response.status === 451 || response.status >= 500) {
-    throw new BinanceTestnetError('Binance Spot Testnet is unavailable from this server.', 503)
+    throw new BinanceTestnetError('Binance Spot Testnet is unavailable from this server.', 503, { unconfirmed: response.status !== 451 })
   }
   if (response.status === 429 || response.status === 418) {
     throw new BinanceTestnetError('Binance Spot Testnet is rate-limiting requests.', 429)
@@ -56,17 +75,23 @@ async function requestTestnet(path: string, signal: AbortSignal, options?: Reque
   const data: unknown = await response.json().catch(() => null)
   const error = errorResponse.safeParse(data)
   if (!response.ok || error.success) {
-    switch (error.data?.code) {
+    const code = error.data?.code
+    const failure = { code, unconfirmed: code !== undefined && unconfirmedCodes.has(code), detail: failureDetail(error.data?.msg) }
+    switch (code) {
       case -1121:
-        throw new BinanceTestnetError('This pair is unavailable on Binance Spot Testnet.')
+        throw new BinanceTestnetError('This pair is unavailable on Binance Spot Testnet.', 422, failure)
       case -1022:
       case -2014:
       case -2015:
-        throw new BinanceTestnetError('Binance Spot Testnet rejected the API key or signature. Check the testnet HMAC key, trading permission and IP allowlist.')
+        throw new BinanceTestnetError('Binance Spot Testnet rejected the API key or signature. Check the testnet HMAC key, trading permission and IP allowlist.', 422, failure)
       case -1021:
-        throw new BinanceTestnetError('Binance Spot Testnet rejected the request timestamp. Run the check again.')
+        throw new BinanceTestnetError('Binance Spot Testnet rejected the request timestamp. Run the check again.', 422, failure)
+      case -2010:
+        throw new BinanceTestnetError(failure.detail === 'insufficient-balance'
+          ? 'The testnet account does not have enough balance for this order.'
+          : 'Binance Spot Testnet refused the order.', 422, failure)
       default:
-        throw new BinanceTestnetError('Binance Spot Testnet rejected the sample order or pair parameters.')
+        throw new BinanceTestnetError('Binance Spot Testnet rejected the order or pair parameters.', 422, failure)
     }
   }
   return data

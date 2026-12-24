@@ -13,6 +13,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
   const { user, signIn, signUp, signOut } = useAuthStore()
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const [confirming, setConfirming] = React.useState<string | null>(null)
   const creating = mode === 'signup'
 
   const run = async (work: () => Promise<void>) => {
@@ -32,8 +33,12 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
     const form = new FormData(event.currentTarget)
     const value = (name: string) => String(form.get(name) ?? '')
     void run(async () => {
-      if (creating) await signUp(value('name').trim(), value('email').trim(), value('password'))
-      else await signIn(value('email').trim(), value('password'))
+      if (creating) {
+        if (await signUp(value('name').trim(), value('email').trim(), value('password'))) {
+          setConfirming(value('email').trim())
+          return
+        }
+      } else await signIn(value('email').trim(), value('password'))
       if (!useAuthStore.getState().user) throw new Error('Could not load your account. Try again shortly.')
       router.push('/dashboard')
     })
@@ -54,6 +59,14 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
                 <Button className="px-8 shadow-[var(--shadow-glow-blue)]" onClick={() => router.push('/dashboard')}>Go to Dashboard</Button>
               </div>
             </>
+          ) : confirming ? (
+            <div role="status">
+              <h1 className="mb-2 text-[24px] font-bold text-text-primary">Check your email</h1>
+              <p className="mb-8 text-[15px] text-text-secondary">
+                If {confirming} can be used for a new account, a confirmation link is on its way. It works for one hour. Check spam if you do not see it.
+              </p>
+              <Link href="/login" className="text-[14px] font-semibold text-text-secondary hover:text-text-primary transition-colors">Back to log in</Link>
+            </div>
           ) : (
             <form onSubmit={handleSubmit}>
               <h1 className="mb-2 text-[24px] font-bold text-text-primary">{creating ? 'Create your account' : 'Log in to AlgoText.ai'}</h1>

@@ -5,6 +5,7 @@ import { strategyLookbackByTimeframe, type CandleSeries } from '@/lib/backtester
 import { applyMarketTrade, fillManualTrade, haltTrading, newPaperAccount, startStrategy, type PaperAccount, type Trade } from '@/lib/paper/account'
 import { isFreshTrade, type MarketTrade } from '@/lib/paper/market'
 import { paperStrategyError } from '@/lib/paper/strategy'
+import { haltTestnetRuns } from '@/lib/exchanges/testnetRunStorage'
 import { readPaperMarket } from '@/lib/paper/feed'
 import { useAuthStore } from '@/store/useAuthStore'
 import type { StrategyDSL, Timeframe } from '@/lib/types/strategy'
@@ -16,7 +17,8 @@ interface PaperTradingState extends PaperAccount {
   remoteUser: string | null
   version: number
   sync: () => Promise<void>
-  deployStrategy: (strategy: StrategyDSL, options?: { validate?: boolean }) => void
+  /** Gives the id of the running strategy, or nothing when the server refused it. */
+  deployStrategy: (strategy: StrategyDSL, options?: { validate?: boolean }) => Promise<string | undefined>
   executeTrade: (type: Trade['type'], symbol: string, qty: number, price: number) => void
   updateMarketPrices: (quotes: Record<string, number>) => void
   markStrategyTriggered: (id: string, triggered: boolean) => void
@@ -66,10 +68,11 @@ export const usePaperTradingStore = create<PaperTradingState>()(
     /** Sends commands one at a time, so a sell never arrives before the buy it closes. */
     function send(command: Command) {
       const userId = get().remoteUser
-      if (!userId) return
-      commands = commands.then(async () => {
-        if (get().remoteUser === userId) await request(userId, command)
+      const result = commands.then(async () => {
+        if (userId && get().remoteUser === userId) return await request(userId, command)
       }).catch(error => { toast.error(error instanceof Error ? error.message : 'Your paper account could not be updated.') })
+      commands = result
+      return result
     }
 
     return {
@@ -131,13 +134,16 @@ export const usePaperTradingStore = create<PaperTradingState>()(
     deployStrategy: (strategy, options) => {
       const error = paperStrategyError(strategy)
       if (error && options?.validate) throw new Error(error)
-      if (get().remoteUser) send({ action: 'deploy', strategy })
-      else set(state => startStrategy(state, strategy, crypto.randomUUID()))
+      // The server adds the new strategy last.
+      if (get().remoteUser) return send({ action: 'deploy', strategy }).then(answer => answer?.account?.activeStrategies.at(-1)?.id)
+      const id = crypto.randomUUID()
+      set(state => startStrategy(state, strategy, id))
+      return Promise.resolve(id)
     },
 
     // Existing manual Market and Arbitrage callers keep their own position.
     executeTrade: (type, symbol, qty, price) => {
-      if (get().remoteUser) { send({ action: 'trade', type, symbol, qty, price }); return }
+      if (get().remoteUser) { void send({ action: 'trade', type, symbol, qty, price }); return }
       set(state => legacyFeed && (state.activeStrategies.some(active => active.status === 'RUNNING' && active.strategy.instruments[0]?.symbol === symbol) ||
         state.positions.some(position => position.symbol === symbol && position.strategyId)) ? state : fillManualTrade(state, type, symbol, qty, price))
     },
@@ -150,8 +156,9 @@ export const usePaperTradingStore = create<PaperTradingState>()(
     }),
 
     haltAllTrading: () => {
+      haltTestnetRuns()
       set(haltTrading)
-      send({ action: 'halt' })
+      void send({ action: 'halt' })
     },
   }}, {
     name: guestAccount,
@@ -172,14 +179,19 @@ export const usePaperTradingStore = create<PaperTradingState>()(
   }),
 )
 
-function guestStrategies(): StrategyDSL[] {
+function savedGuestStrategies() {
   try {
     const saved = JSON.parse(localStorage.getItem(guestAccount) ?? '{}').state as Partial<PaperAccount> | undefined
-    return (saved?.activeStrategies ?? []).filter(active => active.status === 'RUNNING').map(active => active.strategy)
+    return saved?.activeStrategies ?? []
   } catch {
     return []
   }
 }
+
+const guestStrategies = () => savedGuestStrategies().filter(active => active.status === 'RUNNING').map(active => active.strategy)
+
+/** True when another tab saved this strategy to the guest account after this page loaded. */
+export const guestHasStrategy = (id: string) => savedGuestStrategies().some(active => active.id === id)
 
 const noStorage: PersistStorage<unknown> = { getItem: () => null, setItem: () => undefined, removeItem: () => undefined }
 let guestStorage: PersistStorage<unknown> | undefined

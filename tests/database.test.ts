@@ -39,7 +39,7 @@ before(async () => {
   url.pathname = '/' + name
   Object.assign(process.env, { DATABASE_URL: url.href, BETTER_AUTH_SECRET: 's'.repeat(40), BETTER_AUTH_URL: 'http://localhost', ADMIN_API_KEY: adminKey })
   delete process.env.REDIS_URL
-  assert.deepEqual(await migrate(url.href), ['001_auth.sql', '002_app.sql', '003_paper.sql'])
+  assert.deepEqual(await migrate(url.href), ['001_auth.sql', '002_app.sql', '003_paper.sql', '004_testnet_run.sql'])
   assert.deepEqual(await migrate(url.href), [])
 })
 

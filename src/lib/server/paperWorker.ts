@@ -1,5 +1,5 @@
 import { databaseConfigured } from './db'
-import { advanceAllPaperAccounts } from './paper'
+import { advanceEverything } from './testnetRuns'
 
 const every = 10_000
 const afterFailure = 60_000
@@ -12,12 +12,12 @@ const pause = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve,
 async function run() {
   for (;;) {
     state.again = false
-    const accounts = await advanceAllPaperAccounts().catch(error => {
+    const work = await advanceEverything().catch(error => {
       console.error('Paper trading worker failed.', error instanceof Error ? error.message : error)
       return undefined
     })
-    if (accounts === 0 && !state.again) break // Nothing is running, so the database can sleep.
-    await pause(accounts === undefined ? afterFailure : every)
+    if (work && !work.accounts && !work.runs && !state.again) break // Nothing is running, so the database can sleep.
+    await pause(work === undefined ? afterFailure : every)
   }
   state.running = false
 }
