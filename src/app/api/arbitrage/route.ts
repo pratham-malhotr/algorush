@@ -145,7 +145,8 @@ async function scanMarkets() {
       kucoinRes,
       gateSpotRes,
       okxSpotRes,
-      krakenRes
+      krakenRes,
+      fundingInfoRes
     ] = await Promise.allSettled([
       timedFetch('Binance', 'https://data-api.binance.vision/api/v3/ticker/bookTicker', {
         headers: { 'User-Agent': 'AlgoRush/1.0' },
@@ -182,7 +183,12 @@ async function scanMarkets() {
       timedFetch('Kraken', 'https://api.kraken.com/0/public/Ticker?pair=XBTUSDT,ETHUSDT,SOLUSDT,XRPUSDT,ADAUSDT,DOGEUSDT,AVAXUSDT,DOTUSDT,LINKUSDT,LTCUSDT', {
         headers: { 'User-Agent': 'AlgoRush/1.0' },
         signal: AbortSignal.timeout(3500)
-      })
+      }),
+      // Lists only the contracts whose funding interval is not the usual eight hours.
+      fetch('https://fapi.binance.com/fapi/v1/fundingInfo', {
+        headers: { 'User-Agent': 'AlgoRush/1.0' },
+        signal: AbortSignal.timeout(3500)
+      }).then(r => r.ok ? r.json() : Promise.reject(new Error('Funding intervals are unavailable.')))
     ]);
 
     // 1. Process Binance Spot data (BookTicker + 24hr volumes)
@@ -213,12 +219,15 @@ async function scanMarkets() {
 
     // 2. Process Binance Futures (Basis & funding rates)
     const binanceFunding: Record<string, { markPrice: number; fundingRate8h: number; nextFundingTime: number }> = {};
-    if (binanceFuturesRes.status === 'fulfilled' && Array.isArray(binanceFuturesRes.value)) {
+    // Many contracts pay every 1 or 4 hours. Without the intervals a yield would be wrong, so none is shown.
+    const fundingHours = fundingInfoRes.status === 'fulfilled' && Array.isArray(fundingInfoRes.value)
+      ? new Map<string, number>(fundingInfoRes.value.map((row: any) => [row.symbol, Number(row.fundingIntervalHours) || 8])) : undefined;
+    if (fundingHours && binanceFuturesRes.status === 'fulfilled' && Array.isArray(binanceFuturesRes.value)) {
       binanceFuturesRes.value.forEach((t: any) => {
         if (t.symbol && t.symbol.endsWith('USDT')) {
           binanceFunding[t.symbol] = {
             markPrice: parseFloat(t.markPrice) || 0,
-            fundingRate8h: (parseFloat(t.lastFundingRate) || 0) * 100,
+            fundingRate8h: (parseFloat(t.lastFundingRate) || 0) * 100 * 8 / (fundingHours.get(t.symbol) ?? 8),
             nextFundingTime: t.nextFundingTime || (Date.now() + 1000 * 60 * 60 * 4)
           };
         }
@@ -251,7 +260,7 @@ async function scanMarkets() {
         if (t.symbol && t.symbol.endsWith('USDT')) {
           bybitFunding[t.symbol] = {
             markPrice: parseFloat(t.markPrice) || 0,
-            fundingRate8h: (parseFloat(t.fundingRate) || 0) * 100,
+            fundingRate8h: (parseFloat(t.fundingRate) || 0) * 100 * 8 / (Number(t.fundingIntervalHour) || 8),
             nextFundingTime: parseFloat(t.nextFundingTime) || (Date.now() + 1000 * 60 * 60 * 4)
           };
         }
@@ -565,7 +574,7 @@ async function scanMarkets() {
         symbol: baseSym,
         name: asset.name,
         category: asset.segment || 'Altcoins',
-        rank: asset.rank || index + 1,
+        rank: index + 1,
         buyExchange: bestBuy.exchange,
         buyPrice,
         sellExchange: bestSell.exchange,
@@ -633,9 +642,9 @@ async function scanMarkets() {
           symbol: `${baseSym}/USDT`,
           category: asset.segment || 'Altcoins',
           spotVenue: spot.venue,
-          spotPrice: +(spotLive).toFixed(spotLive < 1 ? 5 : 2),
+          spotPrice: formatPricePrecision(spotLive),
           futuresVenue: binanceFund ? 'Binance Perpetual' : 'Bybit Linear',
-          futuresPrice: +(futuresP).toFixed(futuresP < 1 ? 5 : 2),
+          futuresPrice: formatPricePrecision(futuresP),
           fundingRate8h: +fundRate.toFixed(4),
           annualizedApyPct: apy,
           basisSpreadPct: basisSpread,

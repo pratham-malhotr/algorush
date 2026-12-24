@@ -11,6 +11,7 @@ import { useAccount, useBalance } from "wagmi"
 import { useState, useEffect, memo, useMemo } from "react"
 import { motion } from "framer-motion"
 
+import { useQuery } from "@tanstack/react-query"
 import { ALL_ASSETS, Asset, MarketSegment } from "@/lib/constants/assets"
 import { formatMarketPrice, formatQuoteVolume, spotVenues, type SpotVenue } from '@/lib/prices/marketQuote'
 import { useSpotQuotes } from '@/lib/prices/useSpotQuotes'
@@ -24,6 +25,10 @@ const GrowthChart = dynamic(
 )
 
 interface MarketDisplayData extends Asset {
+  rank?: number
+  marketCap?: number
+  marketCapFormatted?: string
+  volume24h?: number
   price: number;
   change: number;
   source?: SpotVenue;
@@ -123,12 +128,12 @@ const TickerRow = memo(function TickerRow({
 
       {/* Market Cap */}
       <td className="px-5 py-4 font-mono text-[14px] font-bold text-text-primary" title="Estimated from the live quote and catalogued circulating supply">
-        {market.marketCapFormatted || (market.marketCap ? `$${(market.marketCap / 1e9).toFixed(2)}B` : '---')}
+        {market.marketCapFormatted ?? '—'}
       </td>
 
       {/* 24h Volume */}
       <td className="px-5 py-4 font-mono text-[13.5px] text-text-secondary">
-        {market.volume24hFormatted || market.volume}
+        {market.volume}
       </td>
 
       {/* Market Segment Badge */}
@@ -161,22 +166,32 @@ export default function MarketsPage() {
   const [accountMode, setAccountMode] = useState<'LIVE' | 'DEMO'>('LIVE')
   
   const { tickers } = useSpotQuotes()
+  const { data: profiles } = useQuery({
+    queryKey: ['market-profiles'],
+    queryFn: async ({ signal }): Promise<Record<string, { marketCap?: number; rank?: number }>> => {
+      const response = await fetch('/api/market-profile', { cache: 'no-store', signal })
+      if (!response.ok) throw new Error('Market values are unavailable')
+      return (await response.json()).profiles
+    },
+    refetchInterval: 120_000,
+    retry: false,
+  })
   const marketData = useMemo<MarketDisplayData[]>(() => ALL_ASSETS.map(asset => {
     const quote = tickers?.[asset.symbol]
-    const marketCap = quote && asset.circulatingSupply ? quote.price * asset.circulatingSupply : undefined
+    const { marketCap, rank } = profiles?.[asset.symbol] ?? {}
     return {
       ...asset,
       price: quote?.price ?? 0,
       change: quote?.change24h ?? 0,
       isPositive: (quote?.change24h ?? 0) >= 0,
       source: quote?.source,
+      rank,
       marketCap,
-      marketCapFormatted: marketCap === undefined ? undefined : formatQuoteVolume(marketCap, asset.symbol),
+      marketCapFormatted: marketCap === undefined ? undefined : formatQuoteVolume(marketCap, 'BTC/USD'),
       volume24h: quote?.quoteVolume,
-      volume24hFormatted: undefined,
       volume: quote ? formatQuoteVolume(quote.quoteVolume, asset.symbol) : '—',
     }
-  }), [tickers])
+  }), [tickers, profiles])
 
   const handleToggleWatchlist = (e: React.MouseEvent, symbol: string) => {
     e.stopPropagation()

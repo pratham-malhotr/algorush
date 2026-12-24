@@ -62,7 +62,7 @@ export default function ArbitrageRadarPage() {
   const [selectedCapital, setSelectedCapital] = React.useState<number>(25000)
   const [sortBy, setSortBy] = React.useState<"netProfit" | "spread" | "rank" | "latency">("netProfit")
   const [onlyProfitable, setOnlyProfitable] = React.useState<boolean>(true)
-  const [feeTier, setFeeTier] = React.useState<'INSTITUTIONAL' | 'RETAIL'>('INSTITUTIONAL')
+  const [feeTier, setFeeTier] = React.useState<'INSTITUTIONAL' | 'RETAIL'>('RETAIL')
   const [expandedQuotesPair, setExpandedQuotesPair] = React.useState<string | null>(null)
 
   // Modals state
@@ -194,66 +194,9 @@ export default function ArbitrageRadarPage() {
     })
   }, [triangularList, searchQuery])
 
-  // Handle Basis Bot Deployment
-  const handleDeployBasisBot = async (basis: BasisArbitrageOpportunity) => {
-    setExecutingArbId(basis.id)
-    try {
-      await new Promise((r) => setTimeout(r, 600))
-
-      deployStrategy({
-        name: `Cash-and-Carry Basis: ${basis.symbol} (${basis.annualizedApyPct}% APY)`,
-        description: `Delta-neutral Cash-and-Carry strategy (Long ${basis.spotVenue} + Short ${basis.futuresVenue})`,
-        instruments: [{ symbol: basis.symbol.split('/')[0], assetClass: "CRYPTO" }],
-        action: { type: "BUY", quantityType: "PERCENT_OF_ACCOUNT", quantityValue: 50 },
-        entryConditions: [],
-        exitConditions: [],
-        riskParameters: { stopLossPercentage: 1.5, takeProfitPercentage: 4.0 }
-      })
-
-      deployBot({
-        name: `${basis.symbol.split('/')[0]} Cash & Carry Bot`,
-        pair: basis.symbol,
-        strategyType: 'BASIS',
-        buyExchange: basis.spotVenue,
-        sellExchange: basis.futuresVenue,
-        allocatedCapitalUsdt: basis.recommendedCapitalUsdt,
-        minSpreadPct: basis.basisSpreadPct,
-        status: 'RUNNING'
-      })
-
-      toast.success(`🚀 Deployed Cash-and-Carry Bot on ${basis.symbol}! (${basis.annualizedApyPct}% APY)`)
-    } catch (e: any) {
-      toast.error("Deployment failed: " + e.message)
-    } finally {
-      setExecutingArbId(null)
-    }
-  }
-
-  // Handle Triangular Loop Deployment
-  const handleDeployLoopBot = async (tri: TriangularArbitrageOpportunity) => {
-    deployStrategy({
-      name: `Triangular Loop: ${tri.loopPath}`,
-      description: `Automated single-exchange 3-leg cycle on ${tri.exchange}`,
-      instruments: [{ symbol: "BTC/USDT", assetClass: "CRYPTO" }],
-      action: { type: "BUY", quantityType: "PERCENT_OF_ACCOUNT", quantityValue: 25 },
-      entryConditions: [],
-      exitConditions: [],
-      riskParameters: { stopLossPercentage: 0.5, takeProfitPercentage: 1.0 }
-    })
-
-    deployBot({
-      name: `Loop: ${tri.loopPath.split('→')[1]?.trim() || tri.exchange}`,
-      pair: tri.loopPath,
-      strategyType: 'TRIANGULAR',
-      buyExchange: tri.exchange,
-      sellExchange: tri.exchange,
-      allocatedCapitalUsdt: tri.startCapitalUsdt,
-      minSpreadPct: tri.netReturnPct,
-      status: 'RUNNING'
-    })
-
-    toast.success(`🚀 Deployed Triangular Loop Bot on ${tri.exchange}!`)
-  }
+  // The engine trades one market at a time, so it cannot run these hedged positions.
+  const handleDeployBasisBot = () => { toast.info('Automated cash-and-carry trading is not available yet. These yields are for information only.') }
+  const handleDeployLoopBot = () => { toast.info('Automated triangular trading is not available yet. These loops are for information only.') }
 
   const realizedProfitTotal = formatProfit(totalRealizedProfitUsdt)
 
@@ -334,7 +277,7 @@ export default function ArbitrageRadarPage() {
             <span className="font-mono text-xl lg:text-2xl font-black text-text-primary">
               {scannedCoinsCount} Coins
             </span>
-            <span className="text-[11px] text-text-secondary mt-0.5 block">100% of Markets Catalog</span>
+            <span className="text-[11px] text-text-secondary mt-0.5 block">Quoted on two or more venues</span>
           </div>
 
           <div className="rounded-2xl border border-bg-border bg-bg-surface p-4 shadow-sm">
@@ -380,7 +323,7 @@ export default function ArbitrageRadarPage() {
             <span className={`font-mono text-xl lg:text-2xl font-black ${realizedProfitTotal.colorClass}`}>
               {realizedProfitTotal.text}
             </span>
-            <span className="text-[11px] text-text-secondary mt-0.5 block">{totalTradesCount} Executions ({winRatePct}% Win)</span>
+            <span className="text-[11px] text-text-secondary mt-0.5 block">{totalTradesCount} simulated fills{totalTradesCount > 0 ? ` (${winRatePct}% profitable)` : ''}</span>
           </div>
         </div>
 
@@ -486,7 +429,7 @@ export default function ArbitrageRadarPage() {
                       ? "bg-accent-blue text-white shadow-sm"
                       : "text-text-tertiary hover:text-text-primary"
                   }`}
-                  title="Institutional Maker-Taker Fee Schedule (0.02% maker / 0.035% taker, zero on-chain gas)"
+                  title="An assumed VIP schedule: 0.02% on the buy and 0.035% on the sell. Most accounts pay more."
                 >
                   VIP Tier (0.035%)
                 </button>
@@ -497,7 +440,7 @@ export default function ArbitrageRadarPage() {
                       ? "bg-accent-blue text-white shadow-sm"
                       : "text-text-tertiary hover:text-text-primary"
                   }`}
-                  title="Standard Retail Taker Schedule (0.08% - 0.10%)"
+                  title="Each exchange's published base taker fee (0.1% to 0.8%)"
                 >
                   Retail Taker
                 </button>
@@ -673,7 +616,7 @@ export default function ArbitrageRadarPage() {
                       <div className="flex items-center justify-between lg:justify-end gap-5 w-full lg:w-auto pt-3 lg:pt-0 border-t lg:border-t-0 border-bg-border shrink-0">
                         <div className="text-left lg:text-right font-mono">
                           <span className="text-[10px] text-text-tertiary block uppercase tracking-wider">
-                            Net Realized (${selectedCapital.toLocaleString()})
+                            Net on ${vwapSim.filledUsdt.toLocaleString()} quoted
                           </span>
                           <span className={`text-lg lg:text-xl font-black ${rowProfit.colorClass}`}>
                             {rowProfit.text}
@@ -826,7 +769,7 @@ export default function ArbitrageRadarPage() {
                   </div>
 
                   <button
-                    onClick={() => handleDeployBasisBot(b)}
+                    onClick={() => handleDeployBasisBot()}
                     disabled={executingArbId === b.id}
                     className="flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-5 py-2.5 text-xs font-bold text-white shadow-md shadow-emerald-600/20 transition-all shrink-0 disabled:opacity-50"
                   >
@@ -905,7 +848,7 @@ export default function ArbitrageRadarPage() {
                   </div>
 
                   <button
-                    onClick={() => handleDeployLoopBot(tri)}
+                    onClick={() => handleDeployLoopBot()}
                     className="flex items-center gap-2 rounded-xl bg-accent-blue hover:bg-blue-600 px-5 py-2.5 text-xs font-bold text-white shadow-md shadow-accent-blue/20 transition-all shrink-0"
                   >
                     <Zap className="h-4 w-4 fill-current" />
@@ -939,7 +882,7 @@ export default function ArbitrageRadarPage() {
               <div className="rounded-2xl border border-bg-border bg-bg-surface p-4">
                 <span className="text-[10px] uppercase font-bold text-text-tertiary block mb-1">Total Executions</span>
                 <span className="font-mono text-2xl font-black text-accent-blue">{totalTradesCount} Trades</span>
-                <span className="text-[11px] text-text-secondary block mt-0.5">Atomic Crossings</span>
+                <span className="text-[11px] text-text-secondary block mt-0.5">Simulated</span>
               </div>
               <div className="rounded-2xl border border-bg-border bg-bg-surface p-4">
                 <span className="text-[10px] uppercase font-bold text-text-tertiary block mb-1">Arbitrage Win Rate</span>
@@ -952,8 +895,8 @@ export default function ArbitrageRadarPage() {
             <div className="rounded-2xl border border-bg-border bg-bg-surface overflow-hidden shadow-sm">
               <div className="p-5 border-b border-bg-border flex items-center justify-between">
                 <div>
-                  <h3 className="text-base font-bold text-text-primary">Historical Arbitrage Executions</h3>
-                  <p className="text-xs text-text-secondary mt-0.5">Every executed order with itemized fee accounting and transaction hashes.</p>
+                  <h3 className="text-base font-bold text-text-primary">Simulated Arbitrage Fills</h3>
+                  <p className="text-xs text-text-secondary mt-0.5">Simulated fills on live order books, with fees itemized. No orders were sent.</p>
                 </div>
                 {executions.length > 0 && (
                   <button
@@ -997,7 +940,7 @@ export default function ArbitrageRadarPage() {
                               <div className="font-sans font-bold text-text-primary">
                                 {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                               </div>
-                              <span className="text-[10px] text-text-tertiary block truncate max-w-[140px]">{item.txHash}</span>
+                              <span className="text-[10px] text-text-tertiary block truncate max-w-[140px]">Simulated</span>
                             </td>
                             <td className="py-4 px-5 font-sans font-bold text-text-primary">
                               {item.pair}

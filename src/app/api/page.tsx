@@ -32,7 +32,7 @@ export default function ApiPage() {
               initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}
               className="mb-8 text-lg text-text-secondary leading-relaxed max-w-[500px]"
             >
-              Integrate AlgoText's institutional-grade infrastructure directly into your own applications. Connect to 50+ exchanges, backtest strategies, and stream real-time execution logs with our unified API.
+              Integrate AlgoText's institutional-grade infrastructure directly into your own applications. Connect to 10 exchanges, backtest strategies, and stream real-time execution logs with our unified API.
             </motion.p>
             <motion.div 
               initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }}

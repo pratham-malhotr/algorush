@@ -186,15 +186,15 @@ export default function CareersPage() {
         {/* Company Quick Metrics */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 max-w-3xl mx-auto p-6 rounded-3xl bg-gray-50 border border-gray-200/80 shadow-sm">
           <div>
-            <div className="text-2xl font-extrabold text-gray-900 font-mono">$8.5M+</div>
-            <div className="text-xs text-gray-500 font-semibold uppercase tracking-wider mt-0.5">Monthly Volume</div>
+            <div className="text-2xl font-extrabold text-gray-900 font-mono">10</div>
+            <div className="text-xs text-gray-500 font-semibold uppercase tracking-wider mt-0.5">Chart Timeframes</div>
           </div>
           <div>
-            <div className="text-2xl font-extrabold text-gray-900 font-mono">14.2ms</div>
-            <div className="text-xs text-gray-500 font-semibold uppercase tracking-wider mt-0.5">Engine Latency</div>
+            <div className="text-2xl font-extrabold text-gray-900 font-mono">$100K</div>
+            <div className="text-xs text-gray-500 font-semibold uppercase tracking-wider mt-0.5">Paper Balance</div>
           </div>
           <div>
-            <div className="text-2xl font-extrabold text-gray-900 font-mono">60+</div>
+            <div className="text-2xl font-extrabold text-gray-900 font-mono">10</div>
             <div className="text-xs text-gray-500 font-semibold uppercase tracking-wider mt-0.5">Connected Venues</div>
           </div>
           <div>

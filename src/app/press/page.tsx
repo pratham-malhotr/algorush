@@ -1,48 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { Download, Newspaper, Mail, FileText, CheckCircle2, ArrowRight, ShieldCheck, Sparkles } from "lucide-react"
+import { Download, Newspaper, Mail, FileText, CheckCircle2, ShieldCheck, Sparkles } from "lucide-react"
 import { BackButton } from "@/components/ui/BackButton"
-
-interface PressRelease {
-  id: string
-  date: string
-  title: string
-  outlet: string
-  category: string
-  summary: string
-  link: string
-}
-
-const PRESS_RELEASES: PressRelease[] = [
-  {
-    id: "pr-1",
-    date: "Aug 14, 2026",
-    title: "AlgoText Unveils Institutional Arbitrage Suite & Level-2 Depth VWAP Scanner across 60+ Venues",
-    outlet: "Bloomberg Terminals & PR Newswire",
-    category: "Product Launch",
-    summary: "AlgoText announces the public release of its Level-2 orderbook depth calculator, Spot-Futures cash & carry basis yield scanner, and CEX-DEX gas latency optimization suite.",
-    link: "#"
-  },
-  {
-    id: "pr-2",
-    date: "Jul 28, 2026",
-    title: "AlgoText Closes $18M Series A Funding Round to Expand AI Genetic Parameter Optimization Engine",
-    outlet: "TechCrunch",
-    category: "Corporate Funding",
-    summary: "Led by top FinTech & Quantitative Venture Capital firms, the Series A capital will accelerate the development of real-time financial NLP sentiment engines and sub-millisecond execution.",
-    link: "#"
-  },
-  {
-    id: "pr-3",
-    date: "May 10, 2026",
-    title: "AlgoText Surpasses $8.5M Monthly Automated Trading Volume with 99.99% Engine Uptime",
-    outlet: "CoinDesk Institutional",
-    category: "Milestone",
-    summary: "Over 1,240 active quantitative strategies are now running on AlgoText, executing orders with zero platform volume markups across major global exchanges.",
-    link: "#"
-  }
-]
 
 export default function PressPage() {
   const [downloaded, setDownloaded] = React.useState(false)
@@ -107,33 +67,10 @@ export default function PressPage() {
             <span className="text-xs font-bold uppercase tracking-widest text-blue-600 mb-2 block">Company Announcements</span>
             <h2 className="text-3xl md:text-4xl font-extrabold text-gray-900 tracking-tight">Official Press Releases</h2>
           </div>
-          <p className="text-sm text-gray-500 font-medium">Updated weekly with corporate milestone announcements.</p>
         </div>
 
-        <div className="flex flex-col gap-6">
-          {PRESS_RELEASES.map((pr) => (
-            <div 
-              key={pr.id} 
-              className="group rounded-3xl border border-gray-200 bg-white p-8 transition-all hover:shadow-xl hover:border-blue-300"
-            >
-              <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-gray-500 mb-3">
-                <span className="bg-blue-50 text-blue-700 px-3 py-1 rounded-lg border border-blue-200">{pr.category}</span>
-                <span className="font-bold text-gray-900">{pr.outlet}</span>
-                <span>•</span>
-                <span>{pr.date}</span>
-              </div>
-
-              <h3 className="text-2xl font-bold text-gray-900 group-hover:text-blue-600 transition-colors mb-3 leading-snug">
-                {pr.title}
-              </h3>
-              
-              <p className="text-gray-600 leading-relaxed text-base mb-4">{pr.summary}</p>
-              
-              <div className="flex items-center gap-2 text-blue-600 font-bold text-sm group-hover:translate-x-1 transition-transform">
-                Read Full Release <ArrowRight className="h-4 w-4" />
-              </div>
-            </div>
-          ))}
+        <div className="rounded-3xl border border-gray-200 bg-white p-8 text-center text-gray-600">
+          There are no press releases yet. Announcements will appear here.
         </div>
       </section>
 

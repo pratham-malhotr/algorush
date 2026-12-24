@@ -150,12 +150,7 @@ export function formatRoi(pct: number): {
  */
 export function formatPricePrecision(price: number): number {
   if (!price || isNaN(price) || price <= 0) return 0;
-  if (price < 0.00001) return +price.toFixed(8);
-  if (price < 0.001) return +price.toFixed(6);
-  if (price < 1) return +price.toFixed(5);
-  if (price < 10) return +price.toFixed(4);
-  if (price < 500) return +price.toFixed(3);
-  return +price.toFixed(2);
+  return +price.toPrecision(10); // Rounding any harder invents or hides spreads on low-priced coins.
 }
 
 /**
@@ -163,80 +158,70 @@ export function formatPricePrecision(price: number): number {
  */
 export function formatPriceDisplay(price: number): string {
   if (!price || isNaN(price) || price <= 0) return '0.00';
-  const decimals = price < 0.00001 ? 8 : price < 0.001 ? 6 : price < 1 ? 5 : price < 10 ? 4 : price < 500 ? 3 : 2;
+  const decimals = price >= 500 ? 2 : price >= 10 ? 3 : Math.min(12, Math.ceil(-Math.log10(price)) + 4);
   return price.toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: decimals
   });
 }
 
+/** Fills an order level by level. Returns less than asked for when the quoted book runs out. */
+function walkBook(levels: OrderBookLevel[], wanted: { usdt?: number; quantity?: number }) {
+  let quantity = 0;
+  let usdt = 0;
+  for (const level of levels) {
+    if (!(level.price > 0 && level.quantity > 0)) continue;
+    const room = wanted.usdt !== undefined ? (wanted.usdt - usdt) / level.price : wanted.quantity! - quantity;
+    const taken = Math.min(level.quantity, room);
+    if (taken <= 0) break;
+    quantity += taken;
+    usdt += taken * level.price;
+  }
+  return { quantity, usdt, average: quantity > 0 ? usdt / quantity : 0 };
+}
+
 /**
- * Calculates Level-2 Orderbook VWAP Slippage, real fee deductions, and net realized PnL.
- * Supports Institutional VIP (prefunded inventory, low fees) vs Retail mode.
+ * What an order would fill at against the quoted order books, after fees. Nothing beyond the quoted size is assumed:
+ * when the books hold less than the requested capital, the result covers only the part they can fill.
  */
 export function calculateVwapSlippage(
   arb: SpatialArbitrageOpportunity,
   capitalSizeUsdt: number,
-  feeTier: 'INSTITUTIONAL' | 'RETAIL' = 'INSTITUTIONAL',
-  isPreFunded: boolean = true
-): {
-  effectiveBuyPrice: number;
-  effectiveSellPrice: number;
-  realizedSlippagePct: number;
-  slippageCostUsdt: number;
-  buyFeeUsdt: number;
-  sellFeeUsdt: number;
-  gasFeeUsdt: number;
-  totalCostsUsdt: number;
-  grossPnLUsdt: number;
-  netPnLUsdt: number;
-  netReturnPct: number;
-  canAbsorbVolume: boolean;
-  isProfitable: boolean;
-} {
-  const cap = Math.max(100, capitalSizeUsdt);
+  feeTier: 'INSTITUTIONAL' | 'RETAIL' = 'RETAIL',
+  isPreFunded: boolean = true,
+  depth?: { asks: OrderBookLevel[]; bids: OrderBookLevel[] }
+) {
+  const capital = Math.max(0, capitalSizeUsdt);
+  const asks = depth?.asks.length ? depth.asks : arb.buyOrderBook.asks;
+  const bids = depth?.bids.length ? depth.bids : arb.sellOrderBook.bids;
+  const quantity = Math.min(walkBook(asks, { usdt: capital }).quantity, walkBook(bids, { quantity: Infinity }).quantity);
+  const buy = walkBook(asks, { quantity });
+  const sell = walkBook(bids, { quantity });
 
-  // Depth absorption factor: higher capital absorbs more levels of the book
-  const depthFactor = Math.min(cap / (arb.maxTradeVolumeUsdt || 50000), 2.5);
-  const buySlippagePct = Math.min(0.008 * depthFactor, 0.25);
-  const sellSlippagePct = Math.min(0.010 * depthFactor, 0.25);
-
-  const effectiveBuyPrice = formatPricePrecision(arb.buyPrice * (1 + buySlippagePct / 100));
-  const effectiveSellPrice = formatPricePrecision(arb.sellPrice * (1 - sellSlippagePct / 100));
-
-  const qty = cap / effectiveBuyPrice;
-  const grossReturnUsdt = (effectiveSellPrice - effectiveBuyPrice) * qty;
-
-  // Fee rates depending on institutional VIP vs retail
-  const buyFeeRate = feeTier === 'INSTITUTIONAL' ? 0.0002 : ((arb.buyFeeRatePct ?? 0.08) / 100);
-  const sellFeeRate = feeTier === 'INSTITUTIONAL' ? 0.00035 : ((arb.sellFeeRatePct ?? 0.08) / 100);
-
-  const buyFeeUsdt = +(cap * buyFeeRate).toFixed(2);
-  const sellFeeUsdt = +(cap * sellFeeRate).toFixed(2);
-  
-  // Pre-funded inventory has 0 on-chain gas per fill (standard institutional arbitrage architecture)
-  const gasFeeUsdt = isPreFunded ? 0 : +(arb.gasFeeUsdt ?? arb.networkGasFeeUsdt ?? 0.50);
-  const slippageCostUsdt = +(cap * ((buySlippagePct + sellSlippagePct) / 100)).toFixed(2);
-
-  const totalCostsUsdt = +(buyFeeUsdt + sellFeeUsdt + gasFeeUsdt + slippageCostUsdt).toFixed(2);
-  const netPnLUsdt = +(grossReturnUsdt - totalCostsUsdt).toFixed(2);
-  const netReturnPct = +((netPnLUsdt / cap) * 100).toFixed(3);
-  const realizedSlippagePct = +(buySlippagePct + sellSlippagePct).toFixed(3);
+  const vip = feeTier === 'INSTITUTIONAL';
+  const buyFeeUsdt = buy.usdt * (vip ? 0.02 : arb.buyFeeRatePct ?? 0.1) / 100;
+  const sellFeeUsdt = sell.usdt * (vip ? 0.035 : arb.sellFeeRatePct ?? 0.1) / 100;
+  const gasFeeUsdt = isPreFunded ? 0 : arb.networkGasFeeUsdt ?? 0;
+  const slippageCostUsdt = quantity > 0 ? Math.max(0, (buy.average - asks[0].price + bids[0].price - sell.average) * quantity) : 0;
+  const grossPnLUsdt = sell.usdt - buy.usdt;
+  const netPnLUsdt = grossPnLUsdt - buyFeeUsdt - sellFeeUsdt - gasFeeUsdt;
+  const cents = (value: number) => +value.toFixed(2);
 
   return {
-    effectiveBuyPrice,
-    effectiveSellPrice,
-    realizedSlippagePct,
-    slippageCostUsdt,
-    buyFeeUsdt,
-    sellFeeUsdt,
-    gasFeeUsdt,
-    totalCostsUsdt,
-    grossPnLUsdt: +grossReturnUsdt.toFixed(2),
-    netPnLUsdt,
-    netReturnPct,
-    canAbsorbVolume: cap <= (arb.maxTradeVolumeUsdt || 100000),
+    quantity,
+    filledUsdt: cents(buy.usdt),
+    effectiveBuyPrice: formatPricePrecision(buy.average),
+    effectiveSellPrice: formatPricePrecision(sell.average),
+    realizedSlippagePct: buy.usdt > 0 ? +(slippageCostUsdt / buy.usdt * 100).toFixed(3) : 0,
+    slippageCostUsdt: cents(slippageCostUsdt),
+    buyFeeUsdt: cents(buyFeeUsdt),
+    sellFeeUsdt: cents(sellFeeUsdt),
+    gasFeeUsdt: cents(gasFeeUsdt),
+    totalCostsUsdt: cents(buyFeeUsdt + sellFeeUsdt + gasFeeUsdt),
+    grossPnLUsdt: cents(grossPnLUsdt),
+    netPnLUsdt: cents(netPnLUsdt),
+    netReturnPct: buy.usdt > 0 ? +(netPnLUsdt / buy.usdt * 100).toFixed(3) : 0,
+    canAbsorbVolume: buy.usdt >= capital * 0.999,
     isProfitable: netPnLUsdt > 0
   };
 }
-

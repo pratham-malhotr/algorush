@@ -394,9 +394,9 @@ export default function AssetDashboardPage() {
               <span className="font-mono text-sm font-bold text-text-tertiary bg-bg-elevated px-2.5 py-0.5 rounded-lg border border-bg-border">
                 {symbolRaw} · {formatMarketPrice(livePrice, symbolRaw)}
               </span>
-              {asset.rank && (
+              {profile?.rank && (
                 <span className="text-xs font-bold text-amber-600 bg-amber-500/10 border border-amber-500/20 px-2.5 py-0.5 rounded-full">
-                  Rank #{asset.rank}
+                  Rank #{profile.rank}
                 </span>
               )}
               {asset.segment && (
@@ -598,8 +598,8 @@ export default function AssetDashboardPage() {
 
             <div className="space-y-2.5 font-mono text-xs">
               <div className="flex justify-between items-center py-1.5 border-b border-bg-border/50">
-                <span className="text-text-tertiary">Issuance Model</span>
-                <span className="font-bold text-text-primary">{asset.totalSupply ? 'Capped Finite Supply' : 'Proof of Stake Inflation'}</span>
+                <span className="text-text-tertiary">Maximum Supply</span>
+                <span className="font-bold text-text-primary">{!profile ? '—' : profile.maxSupply ? 'Capped supply' : 'No fixed cap'}</span>
               </div>
               <div className="flex justify-between items-center py-1.5 border-b border-bg-border/50">
                 <span className="text-text-tertiary">Circulating Ratio</span>

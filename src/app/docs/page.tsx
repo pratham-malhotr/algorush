@@ -709,7 +709,7 @@ print(f"Strategy deployed successfully! ID: {deployment.id}")`}
             <h2 className="mb-6 text-4xl md:text-5xl font-extrabold text-gray-900 tracking-tight">Arbitrage Radar & Basis Yield Engine</h2>
             <div className="prose prose-lg max-w-none text-gray-600 space-y-6 leading-relaxed">
               <p>
-                AlgoText features an enterprise-grade <strong>Institutional Arbitrage Radar</strong> (<code className="text-blue-600 font-mono">/arbitrage</code>) scanning sub-second price spreads across 60+ CEX & DEX venues (Binance, LBank, OKX, Bybit, Hyperliquid, Coinbase).
+                AlgoText features an enterprise-grade <strong>Institutional Arbitrage Radar</strong> (<code className="text-blue-600 font-mono">/arbitrage</code>) scanning live price spreads across six spot exchanges (Binance, Bybit, KuCoin, Gate.io, OKX and Kraken).
               </p>
 
               <FeatureGrid>
@@ -721,7 +721,7 @@ print(f"Strategy deployed successfully! ID: {deployment.id}")`}
                 <FeatureCard 
                   icon={Percent} 
                   title="Spot-Futures Cash & Carry Basis" 
-                  description="Scans 8-hour funding rates across Binance, OKX, Bybit, and Hyperliquid. Executes Delta-Neutral positions (Long Spot + Short Futures) with up to 125.9% APY basis yields." 
+                  description="Shows live funding rates from Binance and Bybit as yearly yields, assuming the current rate holds. It is for information only and places no orders." 
                 />
                 <FeatureCard 
                   icon={Flame} 

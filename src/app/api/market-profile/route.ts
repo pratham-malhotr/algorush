@@ -12,9 +12,9 @@ let snapshot: { until: number; rows: ReturnType<typeof jsonRows> | Promise<Retur
 async function getProfiles() {
   const now = Date.now()
   if (snapshot && snapshot.until > now) return snapshot.rows
-  const pending = readPublicJson('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250')
-    .then(jsonRows)
-    .catch(() => [])
+  // The catalogue includes coins below the first 250.
+  const pending = Promise.all([1, 2, 3].map(page =>
+    readPublicJson(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=${page}`).then(jsonRows, () => []))).then(pages => pages.flat())
   snapshot = { until: now + 120_000, rows: pending }
   const rows = await pending
   if (snapshot.rows === pending) snapshot = { until: now + (rows.length ? 120_000 : 15_000), rows }
@@ -25,18 +25,33 @@ function positive(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
-export async function GET(request: Request) {
-  const denied = await limited(request, limits.market)
-  if (denied) return denied
-  const symbol = normalizeMarketSymbol(new URL(request.url).searchParams.get('symbol') ?? '')
-  if (!symbol || !catalog.has(symbol)) return NextResponse.json({ error: 'Unknown market.' }, { status: 404 })
+/** Finds one coin's row. A ticker shared by two coins is matched by name, and an unclear or old match is dropped. */
+function findProfile(rows: ReturnType<typeof jsonRows>, symbol: string) {
   const name = normalizedName(catalog.get(symbol)!)
-  const matches = (await getProfiles()).filter(row => exactIds[symbol]
+  const matches = rows.filter(row => exactIds[symbol]
     ? row.id === exactIds[symbol]
     : row.symbol === symbol.split('/')[0].toLowerCase() && typeof row.name === 'string' && normalizedName(row.name) === name)
   const [row] = matches
   const updated = typeof row?.last_updated === 'string' ? Date.parse(row.last_updated) : NaN
-  if (matches.length !== 1 || !Number.isFinite(updated) || Math.abs(Date.now() - updated) > 900_000) {
+  return matches.length === 1 && Math.abs(Date.now() - updated) <= 900_000 ? row : undefined
+}
+
+export async function GET(request: Request) {
+  const denied = await limited(request, limits.market)
+  if (denied) return denied
+  const query = new URL(request.url).searchParams
+  if (!query.has('symbol')) {
+    const rows = await getProfiles()
+    const profiles = Object.fromEntries([...catalog.keys()].flatMap(symbol => {
+      const row = findProfile(rows, symbol)
+      return row ? [[symbol, { marketCap: positive(row.market_cap), rank: positive(row.market_cap_rank) }]] : []
+    }))
+    return NextResponse.json({ profiles, source: 'coingecko' }, { headers: { 'Cache-Control': 'no-store' }, status: rows.length ? 200 : 503 })
+  }
+  const symbol = normalizeMarketSymbol(query.get('symbol') ?? '')
+  if (!symbol || !catalog.has(symbol)) return NextResponse.json({ error: 'Unknown market.' }, { status: 404 })
+  const row = findProfile(await getProfiles(), symbol)
+  if (!row) {
     return NextResponse.json({ error: 'Market valuation data unavailable.' }, { status: 503 })
   }
   return NextResponse.json({

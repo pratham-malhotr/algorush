@@ -9,6 +9,7 @@ import { SpatialArbitrageOpportunity, calculateVwapSlippage, formatProfit, forma
 import { usePaperTradingStore } from "@/store/usePaperTradingStore"
 import { useArbitrageStore, ArbitrageExecution } from "@/store/useArbitrageStore"
 import { toast } from "sonner"
+import { useOrderBooks } from "./useOrderBooks"
 
 interface ExecuteArbitrageModalProps {
   arb: SpatialArbitrageOpportunity | null;
@@ -29,6 +30,7 @@ export function ExecuteArbitrageModal({
   const { logExecution } = useArbitrageStore()
 
   const [capital, setCapital] = React.useState(allocatedCapital)
+  const { depth } = useOrderBooks(arb, isOpen)
   const [executionStep, setExecutionStep] = React.useState<"idle" | "routing_buy" | "transferring" | "routing_sell" | "settled">("idle")
   const [executedRecord, setExecutedRecord] = React.useState<ArbitrageExecution | null>(null)
 
@@ -38,14 +40,18 @@ export function ExecuteArbitrageModal({
 
   if (!isOpen || !arb) return null
 
-  const sim = calculateVwapSlippage(arb, capital)
+  const sim = calculateVwapSlippage(arb, capital, 'RETAIL', true, depth)
   const baseSymbol = arb.pair.split('/')[0]
-  const unitQty = +(capital / sim.effectiveBuyPrice).toFixed(arb.buyPrice < 1 ? 2 : 4)
+  const unitQty = +sim.quantity.toPrecision(8)
 
   const profitDisplay = formatProfit(sim.netPnLUsdt)
   const roiDisplay = formatRoi(sim.netReturnPct)
 
   const handleStartExecution = async () => {
+    if (unitQty <= 0) {
+      toast.error('No quoted size is available at these prices.')
+      return
+    }
     // Step 1: Submitting Buy Order on Buy Venue
     setExecutionStep("routing_buy")
     await new Promise((r) => setTimeout(r, 550))
@@ -59,8 +65,6 @@ export function ExecuteArbitrageModal({
     await new Promise((r) => setTimeout(r, 600))
 
     // Step 4: Final Settlement
-    const txHash = "0x" + Array.from({ length: 40 }, () => Math.floor(Math.random() * 16).toString(16)).join("")
-    
     // Execute trades in paper trading account
     executeTrade('BUY', arb.pair, unitQty, sim.effectiveBuyPrice)
     executeTrade('SELL', arb.pair, unitQty, sim.effectiveSellPrice)
@@ -76,7 +80,7 @@ export function ExecuteArbitrageModal({
       sellExchange: arb.sellExchange,
       buyPrice: sim.effectiveBuyPrice,
       sellPrice: sim.effectiveSellPrice,
-      allocatedCapitalUsdt: capital,
+      allocatedCapitalUsdt: sim.filledUsdt,
       quantity: unitQty,
       grossSpreadPct: arb.grossSpreadPct,
       grossProfitUsdt: sim.grossPnLUsdt,
@@ -87,21 +91,20 @@ export function ExecuteArbitrageModal({
       totalCostsUsdt: sim.totalCostsUsdt,
       netProfitUsdt: sim.netPnLUsdt,
       netRoiPct: sim.netReturnPct,
-      executionTimeMs: arb.executionTimeMs || 12,
-      txHash,
+      executionTimeMs: arb.executionTimeMs ?? 0,
       status: isTradeProfitable ? 'COMPLETED' : 'FAILED',
       notes: isTradeProfitable 
-        ? `Atomic 2-leg crossing between ${arb.buyExchange} and ${arb.sellExchange}`
-        : `Executed with net loss of -$${Math.abs(sim.netPnLUsdt)} due to venue fees exceeding gross spread`
+        ? `Simulated on the order books of ${arb.buyExchange} and ${arb.sellExchange}. No order was sent.`
+        : `Simulated with a net loss of -$${Math.abs(sim.netPnLUsdt)} due to venue fees exceeding gross spread`
     })
 
     setExecutedRecord(newRecord)
     setExecutionStep("settled")
 
     if (isTradeProfitable) {
-      toast.success(`⚡ Arbitrage Executed! ${profitDisplay.text} net profit captured on ${arb.pair}`)
+      toast.success(`Simulated arbitrage on ${arb.pair}: ${profitDisplay.text}. No order was sent.`)
     } else {
-      toast.error(`⚠️ Arbitrage Filled with Net Loss: ${profitDisplay.text} (fees exceeded spread)`)
+      toast.error(`Simulated arbitrage with a net loss: ${profitDisplay.text} (fees exceeded the spread)`)
     }
 
     if (onExecutionCompleted) {
@@ -228,7 +231,7 @@ export function ExecuteArbitrageModal({
                 </div>
                 <div className="flex justify-between text-text-secondary">
                   <span>Gross Value Spread:</span>
-                  <span className="text-emerald-500 font-bold">+${sim.grossPnLUsdt} USDT</span>
+                  <span className="text-emerald-500 font-bold">{formatProfit(sim.grossPnLUsdt).text}</span>
                 </div>
                 <div className="flex justify-between text-text-secondary">
                   <span>Buy Venue Fee ({arb.buyExchange}):</span>
@@ -385,8 +388,8 @@ export function ExecuteArbitrageModal({
               </div>
 
               <div className="text-left font-mono text-[11px] text-text-tertiary break-all bg-bg-base/60 p-2.5 rounded-lg border border-bg-border">
-                <span className="font-bold text-text-secondary block mb-0.5">Tx Hash:</span>
-                {executedRecord.txHash}
+                <span className="font-bold text-text-secondary block mb-0.5">Simulation</span>
+                {executedRecord.notes}
               </div>
 
               <button
