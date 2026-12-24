@@ -44,7 +44,9 @@ test('the route accepts an audited provider design and exposes the design assump
     if (url.host === 'api.groq.com') {
       const payload = JSON.parse(String(init?.body))
       assert.match(payload.messages[0].content, /OR-separated groups/)
-      assert.ok(payload.max_completion_tokens > 5_000)
+      // Groq counts the reserved completion against 8,000 tokens a minute, and a repair must fit in the same minute.
+      const prompt = payload.messages.map((message: { content: string }) => message.content).join('')
+      assert.ok(payload.max_completion_tokens >= 1_900 && prompt.length / 3.6 + payload.max_completion_tokens <= 4_100)
       return Response.json({ choices: [{ message: { content: JSON.stringify({ status: 'SUCCESS', strategy: candidate.strategy, assumptions }) } }] })
     }
     assert.equal(url.host, 'data-api.binance.vision')
@@ -69,8 +71,11 @@ test('a different venue pair or dollar size from a provider never replaces the r
   })
   const response = await POST(request('Build a momentum strategy for SOL/USDT on 30m with $500.'))
   const data = await response.json()
-  assert.equal(data.status, 'NEEDS_CLARIFICATION')
-  assert.equal(data.strategy, undefined)
+  assert.equal(data.status, 'SUCCESS')
+  assert.equal(data.isAi, false)
+  assert.equal(data.strategy.instruments[0].symbol, 'SOL/USDT')
+  assert.equal(data.strategy.timeframe, '30m')
+  assert.deepEqual([data.strategy.action.quantityType, data.strategy.action.quantityValue], ['FIXED_USD', 500])
 })
 
 test('provider fields with no execution semantics are rejected', () => {

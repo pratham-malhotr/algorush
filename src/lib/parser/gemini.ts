@@ -1,6 +1,7 @@
 import { StrategyDSLSchema, type StrategyDSL } from '../types/strategy';
 import { CONVERSATION_RULES, STRATEGY_FIDELITY_RULES, providerUserPrompt, strategyResponseSchema, type ParserMode } from './strategyInstructions';
 import { normalizeSuggestedTweaks } from './strategyNormalizer';
+import { ProviderDraftError, salvageStrategy } from './salvage';
 
 export interface GeminiChatMessage {
   role: 'user' | 'assistant';
@@ -14,6 +15,7 @@ export interface GeminiParseOptions {
   model?: 'gemini-2.5-flash' | 'gemini-2.5-pro' | 'gemini-3.8-flash' | 'gemini-2.0-flash' | 'gemini-1.5-pro' | 'gemini-1.5-flash-8b' | 'gemini-1.5-flash' | string;
   apiKey?: string;
   currentStrategy?: StrategyDSL | null;
+  referenceStrategy?: StrategyDSL | null;
   chatHistory?: GeminiChatMessage[];
 }
 
@@ -1066,12 +1068,13 @@ export async function parseStrategyWithGemini(options: GeminiParseOptions): Prom
 
   for (const candidateModel of uniqueModels) {
     try {
-      const result = await callGeminiModel(candidateModel, key, text, isExplicitStrategy, options.currentStrategy, chatHistory, options.signal);
+      const result = await callGeminiModel(candidateModel, key, text, isExplicitStrategy, options.currentStrategy, chatHistory, options.signal, options.referenceStrategy);
       const latencyMs = Date.now() - startTime;
 
       return processAndVerifyGeminiResponse(result, isExplicitStrategy, candidateModel, latencyMs);
     } catch (err: unknown) {
       options.signal?.throwIfAborted();
+      if (err instanceof ProviderDraftError) throw err;
       lastError = err instanceof Error ? err : new Error(String(err));
       const errorStr = (lastError.message || '').toLowerCase();
       if (errorStr.includes('not found') || errorStr.includes('deprecated') || errorStr.includes('404')) {
@@ -1096,7 +1099,8 @@ async function callGeminiModel(
   isExplicitStrategy: boolean,
   currentStrategy?: StrategyDSL | null,
   chatHistory?: GeminiChatMessage[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  referenceStrategy?: StrategyDSL | null
 ): Promise<RawGeminiOutput> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
@@ -1121,7 +1125,7 @@ async function callGeminiModel(
     contents.shift();
   }
 
-  const currentUserPrompt = providerUserPrompt(userText, isExplicitStrategy, currentStrategy);
+  const currentUserPrompt = providerUserPrompt(userText, isExplicitStrategy, currentStrategy, referenceStrategy);
 
   if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
     contents[contents.length - 1].parts[0].text += `\n\n${currentUserPrompt}`;
@@ -1273,7 +1277,7 @@ export function processAndVerifyGeminiResponse(
   }
   if (!building || raw?.status !== 'SUCCESS') throw new Error('The provider returned an unexpected response.');
 
-  const draft = raw.strategy;
+  const draft = salvageStrategy(raw.strategy) as Partial<StrategyDSL> | undefined;
   const addIds = (conditions: unknown, kind: string) => Array.isArray(conditions)
     ? conditions.map((rule, index) => ({ ...rule, id: `${kind}-${index + 1}` }))
     : conditions;
@@ -1281,11 +1285,19 @@ export function processAndVerifyGeminiResponse(
     ...draft,
     entryConditions: addIds(draft.entryConditions, 'entry'),
     exitConditions: addIds(draft.exitConditions, 'exit'),
+    ...(draft.oppositeSide ? { oppositeSide: {
+      ...draft.oppositeSide,
+      entryConditions: addIds(draft.oppositeSide.entryConditions, 'opposite-entry'),
+      exitConditions: addIds(draft.oppositeSide.exitConditions, 'opposite-exit'),
+    } } : {}),
   };
   const parsed = StrategyDSLSchema.safeParse(candidate);
-  if (!parsed.success || hasDroppedFields(candidate, parsed.data)) {
-    throw new Error('The provider returned unsupported or incomplete strategy fields.');
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new ProviderDraftError(`The provider returned unsupported or incomplete strategy fields: ${issue.path.join('.') || 'strategy'} (${issue.message.slice(0, 120)}).`);
   }
+  const dropped = droppedField(candidate, parsed.data);
+  if (dropped) throw new ProviderDraftError(`The provider returned unsupported or incomplete strategy fields: ${dropped} is not a field.`);
   return {
     ...base,
     status: 'SUCCESS',
@@ -1296,11 +1308,15 @@ export function processAndVerifyGeminiResponse(
   };
 }
 
-function hasDroppedFields(input: unknown, parsed: unknown): boolean {
-  if (!input || typeof input !== 'object' || !parsed || typeof parsed !== 'object') return false;
+function droppedField(input: unknown, parsed: unknown, path = ''): string | undefined {
+  if (!input || typeof input !== 'object' || !parsed || typeof parsed !== 'object') return;
   const result = parsed as Record<string, unknown>;
-  return Object.entries(input).some(([key, value]) => value !== undefined &&
-    (!Object.hasOwn(result, key) || hasDroppedFields(value, result[key])));
+  for (const [key, value] of Object.entries(input)) {
+    if (value === undefined) continue;
+    const here = path ? `${path}.${key}` : key;
+    const dropped = Object.hasOwn(result, key) ? droppedField(value, result[key], here) : here;
+    if (dropped) return dropped;
+  }
 }
 
 /**

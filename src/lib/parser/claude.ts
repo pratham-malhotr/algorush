@@ -1,6 +1,7 @@
 import { StrategyDSL } from '../types/strategy';
 import { isExplicitStrategyIntent, processAndVerifyGeminiResponse } from './gemini';
 import { CONVERSATION_RULES, STRATEGY_FIDELITY_RULES, providerUserPrompt, type ParserMode } from './strategyInstructions';
+import { ProviderDraftError } from './salvage';
 
 export class ClaudeLimitReachedError extends Error {
   public statusCode: number;
@@ -21,6 +22,7 @@ export interface ClaudeParseOptions {
   model?: string;
   apiKey?: string;
   currentStrategy?: StrategyDSL | null;
+  referenceStrategy?: StrategyDSL | null;
   chatHistory?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }
 
@@ -67,7 +69,7 @@ export async function parseStrategyWithClaude(options: ClaudeParseOptions): Prom
   const resolvedModel = resolveClaudeModel(model);
   const startTime = Date.now();
 
-  const userPromptWithContext = providerUserPrompt(cleanText, isExplicitStrategy, currentStrategy);
+  const userPromptWithContext = providerUserPrompt(cleanText, isExplicitStrategy, currentStrategy, options.referenceStrategy);
 
   // Build Anthropic messages array (must alternate user and assistant)
   const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
@@ -192,8 +194,8 @@ export async function parseStrategyWithClaude(options: ClaudeParseOptions): Prom
 
     } catch (err: any) {
       options.signal?.throwIfAborted();
-      if (err instanceof ClaudeLimitReachedError) {
-        // Immediately propagate limit reached error so failover to Groq can happen
+      if (err instanceof ClaudeLimitReachedError || err instanceof ProviderDraftError) {
+        // Limits fail over to the next provider, and an invalid draft goes back for one repair
         throw err;
       }
       lastError = err;
