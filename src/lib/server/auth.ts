@@ -31,16 +31,36 @@ export async function discardUnconfirmedAccount(email: string) {
 }
 
 /** A confirmation link belongs to one sign-up. Links from a replaced sign-up stop working. */
-export async function confirmationIsCurrent(url: URL) {
+async function pendingAccount(token: string, proof: string) {
   try {
-    const claims = JSON.parse(Buffer.from(url.searchParams.get('token')!.split('.')[1], 'base64url').toString('utf8'))
-    const { rows: [user] } = await getPool().query<{ id: string }>('SELECT id FROM "user" WHERE email = $1', [String(claims.email).toLowerCase()])
-    const given = Buffer.from(url.searchParams.get('proof') ?? '')
-    const expected = Buffer.from(user ? proofFor(user.id) : '')
-    return expected.length > 0 && given.length === expected.length && timingSafeEqual(given, expected)
+    const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
+    const { rows: [user] } = await getPool().query<{ id: string; email: string }>('SELECT id, email FROM "user" WHERE email = $1 AND NOT "emailVerified"', [String(claims.email).toLowerCase()])
+    if (!user) return
+    const given = Buffer.from(proof)
+    const expected = Buffer.from(proofFor(user.id))
+    return given.length === expected.length && timingSafeEqual(given, expected) ? user : undefined
   } catch {
-    return false
+    // An unreadable link confirms nothing.
   }
+}
+
+/**
+ * Needs the emailed link and the password from the same sign-up. The link alone is not enough, because the owner of
+ * an address could otherwise be tricked into confirming an account that a stranger opened with it.
+ */
+export async function confirmEmail({ token, proof, password }: { token: string; proof: string; password: string }): Promise<{ email: string } | { problem: 'expired' | 'password' }> {
+  const user = await pendingAccount(token, proof)
+  if (!user) return { problem: 'expired' }
+  const { rows: [account] } = await getPool().query<{ password: string }>(`SELECT password FROM account WHERE "userId" = $1 AND "providerId" = 'credential'`, [user.id])
+  const { password: hasher } = await getAuth().$context
+  if (!account?.password || !await hasher.verify({ hash: account.password, password })) return { problem: 'password' }
+  try {
+    await getAuth().api.verifyEmail({ query: { token } })
+  } catch {
+    return { problem: 'expired' }
+  }
+  await audit(getPool(), user.id, 'email.confirmed')
+  return { email: user.email }
 }
 
 export function createAuth() {
@@ -60,7 +80,7 @@ export function createAuth() {
       revokeSessionsOnPasswordReset: true,
       sendResetPassword: async ({ user, token }) => {
         await sendEmail({
-          to: user.email, subject: 'Reset your AlgoText password', action: 'Choose a new password',
+          kind: 'reset', to: user.email, subject: 'Reset your AlgoText password', action: 'Choose a new password',
           url: `${process.env.BETTER_AUTH_URL}/reset-password#${token}`, // After the #, so it never reaches server logs.
           intro: 'Someone asked to reset the password of your AlgoText account.',
           note: 'The link works for 30 minutes and only once. If this was not you, ignore this email and your password stays the same.',
@@ -74,15 +94,14 @@ export function createAuth() {
     },
     emailVerification: {
       sendOnSignUp: true,
-      // Whoever confirms still has to know the password, so a link alone never opens an account.
       autoSignInAfterVerification: false,
       expiresIn: 60 * 60,
-      sendVerificationEmail: async ({ user, url }) => {
+      sendVerificationEmail: async ({ user, token }) => {
         await sendEmail({
-          to: user.email, subject: 'Confirm your AlgoText email', action: 'Confirm email',
-          url: `${url}&proof=${proofFor(user.id)}`,
+          kind: 'confirm', to: user.email, subject: 'Confirm your AlgoText email', action: 'Confirm email',
+          url: `${process.env.BETTER_AUTH_URL}/confirm-email#${new URLSearchParams({ token, proof: proofFor(user.id) })}`,
           intro: 'Confirm this email address to finish creating your AlgoText account.',
-          note: 'The link works for one hour. If you did not sign up, ignore this email and no account will be opened.',
+          note: 'The link works for one hour. You will be asked for the password you chose. If you did not sign up, ignore this email and no account will be opened.',
         })
       },
     },

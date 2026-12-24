@@ -32,19 +32,19 @@ function response(body: object, status = 200) {
 
 const connectionCookies = (request: NextRequest) => request.cookies.getAll().filter(({ name }) => name.startsWith(exchangeCookiePrefix))
 
-/** Splits the browser's connections into this person's accounts, ones they made as a guest before signing in, and leftovers. */
+/**
+ * Splits the browser's connections into this person's accounts and leftovers. A connection made as a guest is a leftover
+ * after signing in, because on a shared computer it may belong to someone else.
+ */
 function connections(request: NextRequest, owner: string | null) {
   const accounts: VerifiedExchangeAccount[] = []
   const stale: string[] = []
-  const adopted: { name: string; sealed: string }[] = []
   for (const { name, value } of connectionCookies(request)) {
     const session = openConnection(name, value, owner)
-    const guest = !session && owner !== null ? openConnection(name, value, null) : undefined
-    if (guest) adopted.push({ name, sealed: sealConnection(name, { ...guest, owner }) })
-    if (session || guest) accounts.push((session ?? guest)!.account)
+    if (session) accounts.push(session.account)
     else stale.push(name)
   }
-  return { accounts, stale, adopted }
+  return { accounts, stale }
 }
 
 function removeCookies(result: NextResponse, names: string[]) {
@@ -65,10 +65,8 @@ export async function GET(request: NextRequest) {
   if (!connectionCookies(request).length) return response({ accounts: [] })
   const identity = await identify(request)
   if ('denied' in identity) return identity.denied
-  const { accounts, stale, adopted } = connections(request, identity.owner)
-  const result = removeCookies(response({ accounts }), stale)
-  for (const { name, sealed } of adopted) result.cookies.set(name, sealed, cookie)
-  return result
+  const { accounts, stale } = connections(request, identity.owner)
+  return removeCookies(response({ accounts }), stale)
 }
 
 export async function POST(request: NextRequest) {

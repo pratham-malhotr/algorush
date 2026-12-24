@@ -3,9 +3,12 @@ import { clientAddress, consume, tooMany } from './rateLimit'
 
 const minute = 60_000
 const day = 24 * 60 * minute
-/** Per address, so nobody can use the sign-up form to flood a stranger. In total, below Gmail's 500 a day. */
+/** Per address, so nobody can use the sign-up form to flood a stranger. */
 const recipientLimits = [{ name: 'email-short', limit: 3, windowMs: 15 * minute }, { name: 'email-day', limit: 8, windowMs: day }]
-const totalLimit = { name: 'email-total', limit: 400, windowMs: day }
+/** Together below Gmail's 500 a day. Resets have their own share, so a rush of sign-ups cannot block account recovery. */
+const totalLimits = { confirm: { name: 'email-confirm', limit: 320, windowMs: day }, reset: { name: 'email-reset', limit: 120, windowMs: day } }
+type EmailKind = keyof typeof totalLimits
+const spentUntil: Partial<Record<EmailKind, number>> = {}
 
 let current: { key: string; transport: Transporter } | undefined
 
@@ -32,25 +35,30 @@ function transport() {
 
 const escape = (value: string) => value.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`)
 
-/**
- * Counts one account email against the caller and then the whole site, before anything is created.
- * The caller's own limit comes first, so one person cannot use up everyone's emails.
- */
-export async function reserveEmail(request: Request): Promise<Response | undefined> {
-  const caller = clientAddress(request)
+/** One household or office holds a whole IPv6 /48, so it counts as one caller here. */
+const network = (address: string) => address.includes('::/64') ? address.split(':').slice(0, 3).join(':') + '::/48' : address
+
+/** Counts a request that may send an email against its caller. Says so when the site cannot send any more today. */
+export async function allowEmailRequest(request: Request, kind: EmailKind): Promise<Response | undefined> {
+  const caller = network(clientAddress(request))
   // Without a trusted address every visitor looks the same, so the limit has to fit all of them.
   const own = await consume({ name: 'email-caller', limit: caller === 'unknown' ? 100 : 10, windowMs: day }, caller)
   if (!own.allowed) return tooMany(own.retryAfter, 'Too many account emails were requested from your network today. Try again tomorrow.')
-  const total = await consume(totalLimit, 'all')
-  if (total.allowed) return
-  console.error('The daily email limit was reached. Sign-ups and password resets are refused until it renews.')
-  return tooMany(total.retryAfter, 'We cannot send more emails today. Please try again tomorrow.')
+  const wait = (spentUntil[kind] ?? 0) - Date.now()
+  if (wait > 0) return tooMany(Math.ceil(wait / 1_000), 'We cannot send more emails today. Please try again tomorrow.')
 }
 
 /** Sends one message. Problems are logged without the address or the link, and never shown to the person signing up. */
-export async function sendEmail({ to, subject, intro, action, url, note }: { to: string; subject: string; intro: string; action: string; url: string; note: string }) {
+export async function sendEmail({ kind, to, subject, intro, action, url, note }: { kind: EmailKind; to: string; subject: string; intro: string; action: string; url: string; note: string }) {
   if (!emailConfigured()) return false
   for (const rule of recipientLimits) if (!(await consume(rule, to.toLowerCase())).allowed) return false
+  // Counted last, so only messages that are really sent use up the day's share.
+  const total = await consume(totalLimits[kind], 'all')
+  if (!total.allowed) {
+    spentUntil[kind] = Date.now() + total.retryAfter * 1_000
+    console.error(`The daily limit for ${kind} emails was reached.`)
+    return false
+  }
   try {
     await transport().sendMail({
       from: { name: 'AlgoText', address: process.env.EMAIL_FROM || process.env.SMTP_USER! }, to: { name: '', address: to }, subject,

@@ -6,6 +6,7 @@ import nodemailer from 'nodemailer'
 import { Client } from 'pg'
 import { migrate } from '../scripts/migrate'
 import { POST as authPost, GET as authGet } from '../src/app/api/auth/[...all]/route'
+import { POST as confirmPost } from '../src/app/api/auth/confirm/route'
 import { DELETE as stopRun, GET as listRuns, POST as startRun } from '../src/app/api/exchange-connections/binance-testnet/runs/route'
 import { exchangeCookiePrefix, sealConnection } from '../src/lib/exchanges/session'
 import { fromUnits } from '../src/lib/exchanges/testnetDecimal'
@@ -199,6 +200,12 @@ test('the database keeps sealed keys from every request and refuses anything but
   await stopServerRun(alice.userId, id, true)
 })
 
+/** What the confirmation page does with the emailed link. */
+let confirming = 0
+function confirm(link: string, password: string) {
+  const { token, proof } = Object.fromEntries(new URLSearchParams(new URL(link).hash.slice(1)))
+  return confirmPost(call('/api/auth/confirm', 'POST', { token, proof, password }, { 'x-forwarded-for': `192.0.2.${++confirming}` }))
+}
 const call = (path: string, method: string, body?: object, headers: Record<string, string> = {}) =>
   new NextRequest('http://localhost' + path, { method, headers: { 'Content-Type': 'application/json', origin: 'http://localhost', host: 'localhost', ...headers }, body: body && JSON.stringify(body) })
 
@@ -207,7 +214,7 @@ test('confirmation email opens the account, and the runs API needs a signed-in u
   t.mock.method(nodemailer, 'createTransport', () => ({ close() {}, sendMail: async (message: typeof sent[number]) => { sent.push(message) } }))
   Object.assign(process.env, { SMTP_USER: 'sender@example.test', SMTP_PASSWORD: 'app password' })
   t.after(() => { delete process.env.SMTP_USER; delete process.env.SMTP_PASSWORD })
-  const account = { name: 'Grace', email: 'grace@example.test', password: 'correct horse battery', callbackURL: '/login?confirmed=1' }
+  const account = { name: 'Grace', email: 'grace@example.test', password: 'correct horse battery' }
   const signUp = () => authPost(call('/api/auth/sign-up/email', 'POST', account))
 
   const created = await signUp()
@@ -220,11 +227,7 @@ test('confirmation email opens the account, and the runs API needs a signed-in u
   const signIn = () => authPost(call('/api/auth/sign-in/email', 'POST', { email: account.email, password: account.password }))
   assert.equal((await signIn()).status, 403)
 
-  const link = new URL(sent[0].text.match(/http\S+/)![0])
-  const confirmed = await authGet(new Request(link))
-  assert.equal(confirmed.status, 302)
-  assert.equal(confirmed.headers.get('location'), '/login?confirmed=1')
-  assert.equal(confirmed.headers.getSetCookie().filter(value => value.includes('session_token=') && !value.includes('session_token=;')).length, 0, 'the link alone signs nobody in')
+  assert.equal((await confirm(sent[0].text.match(/http\S+/)![0], account.password)).status, 200)
   const again = await signUp()
   assert.equal(again.status, 200, 'an address that already has an account gets the same answer')
   assert.equal((await getPool().query('SELECT 1 FROM "user" WHERE email = $1 AND "emailVerified"', [account.email])).rowCount, 1, 'a confirmed account is never replaced')
@@ -260,7 +263,7 @@ test('one address cannot be flooded with confirmation emails', { skip }, async t
   let sent = 0
   t.mock.method(nodemailer, 'createTransport', () => ({ close() {}, sendMail: async () => { sent++ } }))
   const { sendEmail } = await import('../src/lib/server/email')
-  const message = { to: 'victim@example.test', subject: 's', intro: 'i', action: 'a', url: 'http://localhost', note: 'n' }
+  const message = { kind: 'confirm' as const, to: 'victim@example.test', subject: 's', intro: 'i', action: 'a', url: 'http://localhost', note: 'n' }
   assert.equal(await sendEmail(message), false, 'nothing is sent without a mail account')
   Object.assign(process.env, { SMTP_USER: 'other@example.test', SMTP_PASSWORD: 'x' })
   t.after(() => { delete process.env.SMTP_USER; delete process.env.SMTP_PASSWORD })
@@ -283,26 +286,44 @@ const post = (path: string, body: object) => authPost(call('/api/auth/' + path, 
 test('a stranger who signs up with someone else\'s address never gets the account', { skip }, async t => {
   const { sent, settle } = mailbox(t)
   const email = 'heidi@example.test'
-  const signUp = (password: string) => post('sign-up/email', { name: 'H', email, password, callbackURL: '/login?confirmed=1' })
+  const signUp = (password: string) => post('sign-up/email', { name: 'H', email, password })
   const signIn = async (password: string) => (await post('sign-in/email', { email, password })).status
+  await signUp('owner password 123')
   await signUp('stranger password 1')
+  await settle()
+  const [first, second] = sent.map(({ link }) => link)
+  assert.equal((await confirm(first, 'owner password 123')).status, 400, 'the replaced sign-up cannot be confirmed')
+  assert.equal((await confirm(second, 'owner password 123')).status, 400, 'the owner cannot confirm the password of a stranger by mistake')
+  const { hash } = new URL(second)
+  const oldLink = '/api/auth/verify-email?token=' + new URLSearchParams(hash.slice(1)).get('token')
+  assert.equal((await authGet(new Request('http://localhost' + oldLink))).headers.get('location'), '/login?confirmed=expired', 'a link alone confirms nothing')
+  assert.equal(await signIn('stranger password 1'), 403)
+
   await signUp('owner password 123')
   await settle()
-  const open = async (link: string) => (await authGet(new Request(link))).headers.get('location')
-  assert.equal(await open(sent[0].link), '/login?confirmed=expired', 'the replaced sign-up cannot be confirmed')
-  const tampered = new URL(sent[1].link)
-  tampered.searchParams.delete('proof')
-  assert.equal(await open(tampered.href), '/login?confirmed=expired')
-  assert.equal(await open(sent[1].link), '/login?confirmed=1')
+  assert.equal((await confirm(sent[2].link, 'stranger password 1')).status, 400)
+  assert.equal((await confirm(sent[2].link, 'owner password 123')).status, 200)
   assert.deepEqual([await signIn('stranger password 1'), await signIn('owner password 123')], [401, 200])
+})
+
+test('a sign-up that would be refused changes nothing', { skip }, async t => {
+  const { sent, settle } = mailbox(t)
+  const good = { name: 'J', email: 'judy@example.test', password: 'owner password 123' }
+  await post('sign-up/email', good)
+  await settle()
+  assert.equal((await post('sign-up/email', { ...good, password: 'short' })).status, 400)
+  const foreign = await authPost(call('/api/auth/sign-up/email', 'POST', { ...good, password: 'stranger password 1' }, { origin: 'http://evil.example', 'x-forwarded-for': '198.51.100.250' }))
+  assert.equal(foreign.status, 403)
+  assert.equal(sent.length, 1)
+  assert.equal((await confirm(sent[0].link, good.password)).status, 200, 'the first sign-up is still there')
 })
 
 test('a password reset works once, ends every session and proves the address', { skip }, async t => {
   const { sent, settle } = mailbox(t)
   const email = 'ivan@example.test'
-  await post('sign-up/email', { name: 'I', email, password: 'stranger password 1', callbackURL: '/' })
+  await post('sign-up/email', { name: 'I', email, password: 'stranger password 1' })
   await settle()
-  await authGet(new Request(sent[0].link)) // The owner confirms a sign-up that a stranger started.
+  assert.equal((await confirm(sent[0].link, 'stranger password 1')).status, 200) // The password later leaks.
   const stranger = await post('sign-in/email', { email, password: 'stranger password 1' })
   assert.equal(stranger.status, 200)
   assert.equal((await post('request-password-reset', { email })).status, 200)
@@ -318,11 +339,22 @@ test('a password reset works once, ends every session and proves the address', {
   assert.equal((await post('sign-in/email', { email, password: 'owner password 123' })).status, 200)
 })
 
-test('one caller cannot use up the site\'s daily emails', async () => {
-  const { reserveEmail } = await import('../src/lib/server/email')
-  const from = (address: string) => reserveEmail(new Request('http://localhost', { headers: { 'x-forwarded-for': address } }))
+test('one caller cannot use up the site\'s daily emails, and sign-ups cannot block resets', async t => {
+  const { allowEmailRequest, sendEmail } = await import('../src/lib/server/email')
+  const from = (address: string, kind: 'confirm' | 'reset' = 'confirm') => allowEmailRequest(new Request('http://localhost', { headers: { 'x-forwarded-for': address } }), kind)
   const answers = []
   for (let i = 0; i < 12; i++) answers.push((await from('203.0.113.7'))?.status)
   assert.deepEqual(answers.slice(9), [undefined, 429, 429])
   assert.equal(await from('203.0.113.8'), undefined, 'others can still sign up')
+  const wide = await Promise.all(Array.from({ length: 11 }, (_, i) => from(`2001:db8:1:${i}::1`)))
+  assert.equal(wide.filter(Boolean).length, 1, 'neighbouring IPv6 networks count together')
+
+  mailbox(t)
+  const send = (kind: 'confirm' | 'reset', to: string) => sendEmail({ kind, to, subject: 's', intro: 'i', action: 'a', url: 'http://localhost', note: 'n' })
+  let last = true
+  for (let i = 0; i < 330 && last; i++) last = await send('confirm', `bulk-${i}@example.test`)
+  assert.equal(last, false)
+  assert.equal((await from('203.0.113.9'))?.status, 429, 'the person signing up is told')
+  assert.equal(await from('203.0.113.10', 'reset'), undefined)
+  assert.equal(await send('reset', 'owner@example.test'), true)
 })

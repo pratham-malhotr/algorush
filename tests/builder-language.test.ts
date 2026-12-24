@@ -1535,3 +1535,14 @@ test('a provider draft that reads yesterday one day too early is corrected', () 
   assert.equal(offset('buy btc above the high of two days ago, not yesterdays high'), 1)
   assert.equal(offset('buy btc when price rises'), 1)
 })
+
+test('long runs of joining words cannot stall the compiler', () => {
+  for (const separator of [',and', ',then', ',and,then', 'and', ', and ', ',', ' and then ']) {
+    for (const start of ['buy btc 1h when rsi < 30, take profit 50% at 2%, 50% at 4%', 'buy btc 1h when rsi < 30, sell half at 4%', 'change the exit to']) {
+      const text = (start + separator.repeat(2_000)).slice(0, 5_990) + ' x'
+      const startedAt = performance.now()
+      compilePlainEnglish(text)
+      assert.ok(performance.now() - startedAt < 3_000, `${start}${separator}`)
+    }
+  }
+})

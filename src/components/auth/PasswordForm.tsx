@@ -8,13 +8,14 @@ import { Input } from '@/components/ui/input'
 import { useAuthStore } from '@/store/useAuthStore'
 
 const copy = {
+  confirm: { title: 'Confirm your email', text: 'Enter the password you chose when you signed up.', button: 'Confirm' },
   request: { title: 'Reset your password', text: 'Enter your email and we will send you a link.', button: 'Send link' },
   choose: { title: 'Choose a new password', text: 'This signs you out on every device.', button: 'Save password' },
 }
 
-export function PasswordForm({ step }: { step: 'request' | 'choose' }) {
+export function PasswordForm({ step }: { step: 'request' | 'choose' | 'confirm' }) {
   const router = useRouter()
-  const { requestPasswordReset, resetPassword } = useAuthStore()
+  const { confirmEmail, requestPasswordReset, resetPassword } = useAuthStore()
   const [busy, setBusy] = React.useState(false)
   const [sent, setSent] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -29,6 +30,10 @@ export function PasswordForm({ step }: { step: 'request' | 'choose' }) {
       if (step === 'request') {
         await requestPasswordReset(value.trim())
         setSent(true)
+      } else if (step === 'confirm') {
+        const link = new URLSearchParams(window.location.hash.slice(1))
+        await confirmEmail(link.get('token') ?? '', link.get('proof') ?? '', value)
+        router.replace('/dashboard')
       } else {
         const token = window.location.hash.slice(1)
         if (!token) throw new Error('Open this page from the link in your email.')
@@ -60,12 +65,13 @@ export function PasswordForm({ step }: { step: 'request' | 'choose' }) {
             <div className="flex flex-col gap-4">
               {step === 'request'
                 ? <Input name="email" type="email" aria-label="Email" placeholder="Email" autoComplete="email" required maxLength={254} className="h-12" />
-                : <Input name="password" type="password" aria-label="New password" placeholder="New password (at least 12 characters)" autoComplete="new-password" required minLength={12} maxLength={128} className="h-12" />}
+                : <Input name="password" type="password" aria-label={step === 'confirm' ? 'Password' : 'New password'} placeholder={step === 'confirm' ? 'Password' : 'New password (at least 12 characters)'}
+                    autoComplete={step === 'confirm' ? 'current-password' : 'new-password'} required minLength={step === 'confirm' ? 1 : 12} maxLength={128} className="h-12" />}
               {error && <p role="alert" className="text-[13px] text-accent-red">{error}</p>}
             </div>
             <div className="mt-8 flex items-center justify-between">
-              <Link href={step === 'request' ? '/login' : '/forgot-password'} className="text-[14px] font-semibold text-text-secondary hover:text-text-primary transition-colors">
-                {step === 'request' ? 'Back to log in' : 'Ask for a new link'}
+              <Link href={step === 'request' ? '/login' : step === 'confirm' ? '/signup' : '/forgot-password'} className="text-[14px] font-semibold text-text-secondary hover:text-text-primary transition-colors">
+                {step === 'request' ? 'Back to log in' : step === 'confirm' ? 'Sign up again' : 'Ask for a new link'}
               </Link>
               <Button type="submit" disabled={busy} className="px-8 shadow-[var(--shadow-glow-blue)]">{busy ? 'Please wait...' : button}</Button>
             </div>

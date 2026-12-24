@@ -161,7 +161,7 @@ function readMultipleLadder(settings: Settings): { rungs: Rung[]; trail?: string
   const item = String.raw`${share} (?:at|on|when (?:up|it hits)) \+?(\d+(?:\.\d+)?)\s*r\b`
   const plain = item.replace(/\((?!\?)/g, '(?:')
   const lead = String.raw`\b(?:(?:and |then )?(?:scale out|take partials?(?: profits?)?|take profits?|tp|sell|close|exit|book|take|cover|bank))(?: profits?)?(?: of| on)?:?\s+`
-  const trail = String.raw`(?:\s*(?:,|and|then|,\s*and|,\s*then)*\s*(?:let (?:the |it )?(?:rest|remainder|runner) (?:run|ride)(?: with| on)?(?: an?)? (${numberPattern}\s*%|\d+(?:\.\d+)?\s*x?\s*atr) trail(?:ing stop)?|trail(?:ing)?(?: stop)?(?: on)? (?:the |my )?(?:rest|runner|remainder|remaining(?: half| position)?|other half|stop)(?:\s+(?:by|at|with)\s+(?:a\s+)?(${numberPattern}\s*%|\d+(?:\.\d+)?\s*x?\s*atr))?))?`
+  const trail = String.raw`(?:(?:\s*(?:,|and\b|then\b)){0,3}\s*(?:let (?:the |it )?(?:rest|remainder|runner) (?:run|ride)(?: with| on)?(?: an?)? (${numberPattern}\s*%|\d+(?:\.\d+)?\s*x?\s*atr) trail(?:ing stop)?|trail(?:ing)?(?: stop)?(?: on)? (?:the |my )?(?:rest|runner|remainder|remaining(?: half| position)?|other half|stop)(?:\s+(?:by|at|with)\s+(?:a\s+)?(${numberPattern}\s*%|\d+(?:\.\d+)?\s*x?\s*atr))?))?`
   const match = settings.text.match(new RegExp(`${lead}(${plain}(?:\\s*(?:,\\s*and|,|and|then|\\+)\\s*(?:sell |close |take |exit |cover )?${plain})*)(${trail})`))
   if (!match) return
   let left = 100

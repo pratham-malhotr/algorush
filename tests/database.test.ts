@@ -161,14 +161,14 @@ test('an exchange connection works only for the user who made it', { skip }, asy
   assert.equal((await authPost(call('/api/auth/sign-out', 'POST', {}, { cookie: heidi.cookie }))).status, 200)
   assert.deepEqual(await listed(`${heidi.cookie}; ${connection}`), [0, true])
 
-  // A connection made as a guest follows that person into their account, and then belongs to it.
+  // A connection made as a guest does not pass to whoever signs in next on the same browser.
   // Sealed directly, because the requests above use up most of this address's sign-in and connection limit.
   const guestCookie = `${exchangeCookiePrefix}${id}=` + sealConnection(exchangeCookiePrefix + id, {
     owner: null, account, credentials: { apiKey: 'sample', apiSecret: 'sample', isTestnet: true }, expiresAt: Date.now() + 60_000,
   })
-  const adopted = await connections(send('GET', `${ivan.cookie}; ${guestCookie}`))
-  assert.equal((await adopted.json()).accounts.length, 1)
-  assert.deepEqual(await listed(adopted.headers.getSetCookie()[0].split(';')[0]), [0, true])
+  const signedIn = await connections(send('GET', `${ivan.cookie}; ${guestCookie}`))
+  assert.equal((await signedIn.json()).accounts.length, 0)
+  assert.match(signedIn.headers.getSetCookie()[0], /Max-Age=0/i)
 })
 
 test('paper strategies trade on the server with no browser open', { skip }, async t => {

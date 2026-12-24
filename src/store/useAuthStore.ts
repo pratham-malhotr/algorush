@@ -30,6 +30,7 @@ interface AuthState {
   signIn: (email: string, password: string) => Promise<void>
   /** Resolves to true when the address has to be confirmed before signing in. */
   signUp: (name: string, email: string, password: string) => Promise<boolean>
+  confirmEmail: (token: string, proof: string, password: string) => Promise<void>
   requestPasswordReset: (email: string) => Promise<void>
   resetPassword: (token: string, newPassword: string) => Promise<void>
   signOut: () => Promise<void>
@@ -73,12 +74,16 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   },
 
   signUp: async (name, email, password) => {
-    const answer = await authRequest('sign-up/email', { name, email, password, callbackURL: '/login?confirmed=1' })
+    const answer = await authRequest('sign-up/email', { name, email, password })
     if (!answer?.token) return true
     await get().refresh()
     return false
   },
 
+  confirmEmail: async (token, proof, password) => {
+    const { email } = await authRequest('confirm', { token, proof, password })
+    await get().signIn(email, password)
+  },
   requestPasswordReset: async email => { await authRequest('request-password-reset', { email }) },
   resetPassword: async (token, newPassword) => { await authRequest('reset-password', { token, newPassword }) },
 
